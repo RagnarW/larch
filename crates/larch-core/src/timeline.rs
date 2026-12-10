@@ -762,9 +762,30 @@ fn package_of(fqn: &str) -> &str {
     fqn.rsplit_once('.').map_or("", |(p, _)| p)
 }
 
-/// Four significant digits.
+/// Four significant digits, rounded half up on the shortest decimal form of `d` (as `%.4g` does in Java and C):
+/// 0.034565 is 0.03457.
 fn round(d: f64) -> f64 {
-    format!("{d:.3e}").parse().unwrap_or(d)
+    if d == 0.0 || !d.is_finite() {
+        return d;
+    }
+    // The shortest form that reads back as d, in scientific notation: "-3.4565e-2".
+    let text = format!("{:e}", d.abs());
+    let (mantissa, exponent) = text.split_once('e').expect("scientific notation has an exponent");
+    let mut exponent: i32 = exponent.parse().expect("the exponent is a number");
+    let digits: Vec<u8> = mantissa.bytes().filter(u8::is_ascii_digit).map(|b| b - b'0').collect();
+    if digits.len() <= 4 {
+        return d;
+    }
+    let mut kept = digits[..4].iter().fold(0u32, |n, &x| n * 10 + u32::from(x));
+    if digits[4] >= 5 {
+        kept += 1;
+    }
+    if kept == 10_000 {
+        kept = 1_000;
+        exponent += 1;
+    }
+    let rounded: f64 = format!("{}.{:03}e{exponent}", kept / 1_000, kept % 1_000).parse().expect("a number");
+    rounded.copysign(d)
 }
 
 #[cfg(test)]
@@ -772,10 +793,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn round_keeps_four_digits() {
-        assert_eq!(round(0.123456), 0.1235);
-        assert_eq!(round(0.000012344), 0.00001234);
-        assert_eq!(round(0.0), 0.0);
+    fn round_keeps_four_digits_half_up() {
+        // The same results as %.4g in Java.
+        let cases = [
+            (1.0005, 1.001),
+            (0.0012345, 0.001235),
+            (0.00012345, 0.0001235),
+            (0.034565, 0.03457),
+            (0.123456, 0.1235),
+            (0.000012344, 0.00001234),
+            (0.99995, 1.0),
+            (2.5e-7, 2.5e-7),
+            (0.1, 0.1),
+            (0.0, 0.0),
+        ];
+        for (d, expected) in cases {
+            assert_eq!(round(d), expected, "round({d})");
+        }
+        assert_eq!(round(-0.034565), -0.03457);
     }
 
     #[test]

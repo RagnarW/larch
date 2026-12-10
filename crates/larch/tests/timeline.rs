@@ -1,19 +1,22 @@
-//! The timeline of a fixture stack, compared with its golden file. `tests/timeline/shop.bundle` holds a made-up
-//! repository with a stack of three pull requests (`shop.stack.json`); `shop.timeline.json` is the expected timeline.
+//! The timelines of fixture stacks, compared with their golden files. Each bundle in `tests/timeline/` holds a made-up
+//! repository; each `NAME.stack.json` a stack in it, and `NAME.timeline.json` the expected timeline:
+//! - `shop`: three pull requests: new, moved and removed types, uses that start, stop and move.
+//! - `edge`: four pull requests: a merge commit, a pull request that is not restacked (its first position repeats a
+//!   commit), one with no commits, moves between packages, modules and test code, a kind change, a path outside ASCII.
+//! - `edge-top-empty`: the first three of them, so the top pull request has no commits.
+//!
 //! Black-box: the test clones the bundle and runs `larch index` on it.
 //!
 //! The compare first normalises both sides: type ids become FQNs, positions become SHAs, lists whose order means
-//! nothing become objects, and the fields that change from run to run go. Scores may differ in the last digit.
+//! nothing become objects, and the fields that change from run to run go. Then all values must be the same.
 
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Fields that differ between runs.
 const UNSTABLE: [&str; 4] = ["generatedAt", "stats/indexMillis", "stats/filesParsed", "stats/filesFromCache"];
-/// Relative tolerance for scores: they have 4 significant digits.
-const TOLERANCE: f64 = 1e-3;
 
 fn take(v: &mut Value, key: &str) -> Value {
     v.as_object_mut().and_then(|o| o.remove(key)).unwrap_or(Value::Null)
@@ -28,10 +31,30 @@ fn names(ids: &Value, list: &[String]) -> Value {
     json!(set)
 }
 
-/// Replaces `field` (a position) with its SHA.
+/// The name of a position: its SHA, with `#1`, `#2`, ... when the SHA is at more than one position, or `end` for the
+/// position after the last (the first position of a top pull request with no commits).
+fn at(names: &[String], pos: usize) -> String {
+    names.get(pos).cloned().unwrap_or_else(|| "end".to_string())
+}
+
+fn position_names(shas: &[String]) -> Vec<String> {
+    let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    shas.iter()
+        .map(|sha| {
+            if shas.iter().filter(|s| *s == sha).count() == 1 {
+                return sha.clone();
+            }
+            let n = seen.entry(sha).or_insert(0);
+            *n += 1;
+            format!("{sha}#{n}")
+        })
+        .collect()
+}
+
+/// Replaces `field` (a position) with its name.
 fn pos(o: &mut Value, field: &str, shas: &[String]) {
     if let Some(p) = o.get(field).filter(|p| !p.is_null()) {
-        o[field] = json!(shas[index(p)]);
+        o[field] = json!(at(shas, index(p)));
     }
 }
 
@@ -45,8 +68,9 @@ fn normalise(mut d: Value) -> Value {
     let fqns: Vec<String> =
         d["types"].as_array().unwrap().iter().map(|t| t["fqn"].as_str().unwrap().to_string()).collect();
     let mut positions = take(&mut d, "positions");
-    let shas: Vec<String> =
-        positions.as_array().unwrap().iter().map(|p| p["sha"].as_str().unwrap().to_string()).collect();
+    let shas: Vec<String> = position_names(
+        &positions.as_array().unwrap().iter().map(|p| p["sha"].as_str().unwrap().to_string()).collect::<Vec<_>>(),
+    );
     for p in positions.as_array_mut().unwrap() {
         take(p, "pos");
     }
@@ -69,7 +93,8 @@ fn normalise(mut d: Value) -> Value {
 
     let mut changes = Map::new();
     for mut c in take(&mut d, "changes").as_array().cloned().unwrap() {
-        let key = format!("{} {} {}", shas[index(&c["pos"])], fqns[index(&c["type"])], c["kind"].as_str().unwrap());
+        let key =
+            format!("{} {} {}", at(&shas, index(&c["pos"])), fqns[index(&c["type"])], c["kind"].as_str().unwrap());
         for field in ["pos", "type", "kind"] {
             take(&mut c, field);
         }
@@ -112,7 +137,7 @@ fn normalise(mut d: Value) -> Value {
         }
         s["context"] = Value::Object(context);
         let name = match id.strip_prefix("c:") {
-            Some(p) => format!("c:{}", shas[p.parse::<usize>().unwrap()]),
+            Some(p) => format!("c:{}", at(&shas, p.parse::<usize>().unwrap())),
             None => id,
         };
         selections.insert(name, s);
@@ -134,79 +159,76 @@ fn lines(v: &Value, path: &str, out: &mut BTreeSet<String>) {
     }
 }
 
-fn is_score(path: &str) -> bool {
-    let parts: Vec<&str> = path.split('/').collect();
-    matches!(parts.as_slice(), ["", "selections", _, "context", _] | ["", "selections", _, "related", _, "score"])
-}
-
-/// The lines only in `expected` (`- `) and only in `actual` (`+ `). Two scores at the same path within the tolerance
-/// are not a difference.
+/// The lines only in `expected` (`- `) and only in `actual` (`+ `).
 fn differences(expected: &BTreeSet<String>, actual: &BTreeSet<String>) -> Vec<String> {
-    let split = |l: &str| l.rsplit_once(" = ").map(|(p, v)| (p.to_string(), v.to_string())).unwrap();
-    let only_expected: Vec<&String> = expected.difference(actual).collect();
-    let mut out = Vec::new();
-    let mut matched = BTreeSet::new();
-    for line in actual.difference(expected) {
-        let (path, value) = split(line);
-        let twin = only_expected.iter().find(|e| split(e).0 == path).filter(|_| is_score(&path));
-        let close = twin.is_some_and(|t| {
-            let (x, y): (f64, f64) = (split(t).1.parse().unwrap(), value.parse().unwrap());
-            (x - y).abs() <= TOLERANCE * x.abs().max(y.abs())
-        });
-        if close {
-            matched.insert(twin.unwrap().to_string());
-        } else {
-            out.push(format!("+ {line}"));
-        }
-    }
-    out.extend(only_expected.into_iter().filter(|e| !matched.contains(*e)).map(|e| format!("- {e}")));
+    let mut out: Vec<String> = expected.difference(actual).map(|l| format!("- {l}")).collect();
+    out.extend(actual.difference(expected).map(|l| format!("+ {l}")));
     out.sort();
     out
 }
 
-#[test]
-fn shop_stack_matches_its_golden() {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/timeline");
-    let root = tempfile::tempdir().expect("a temporary folder");
-    let repo = root.path().join("shop");
-    let status = Command::new("git")
-        .args(["clone", "-q"])
-        .arg(dir.join("shop.bundle"))
-        .arg(&repo)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .status()
-        .expect("git runs");
-    assert!(status.success(), "the bundle clones");
-    let out = root.path().join("timeline.json");
+/// Clones the bundle, indexes the stack, and gives the differences from the golden.
+fn check(dir: &Path, root: &Path, bundle: &str, name: &str) -> Vec<String> {
+    let repo = root.join(bundle);
+    if !repo.exists() {
+        let status = Command::new("git")
+            .args(["clone", "-q"])
+            .arg(dir.join(format!("{bundle}.bundle")))
+            .arg(&repo)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "the bundle {bundle} clones");
+    }
+    let out = root.join(format!("{name}.json"));
     let output = Command::new(env!("CARGO_BIN_EXE_larch"))
         .args(["index", "--repo"])
         .arg(&repo)
         .arg("--fixture")
-        .arg(dir.join("shop.stack.json"))
+        .arg(dir.join(format!("{name}.stack.json")))
         .arg("--out")
         .arg(&out)
-        .env("LARCH_CACHE", root.path().join(".cache"))
+        .env("LARCH_CACHE", root.join(".cache"))
         .output()
         .expect("larch runs");
-    assert!(output.status.success(), "larch index failed: {}", String::from_utf8_lossy(&output.stderr));
+    if !output.status.success() {
+        return vec![format!("larch index failed: {}", String::from_utf8_lossy(&output.stderr))];
+    }
     let read = |p: PathBuf| -> Value { serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap() };
     let (mut expected, mut actual) = (BTreeSet::new(), BTreeSet::new());
-    lines(&normalise(read(dir.join("shop.timeline.json"))), "", &mut expected);
+    lines(&normalise(read(dir.join(format!("{name}.timeline.json")))), "", &mut expected);
     lines(&normalise(read(out)), "", &mut actual);
-    let diff = differences(&expected, &actual);
-    assert!(diff.is_empty(), "{} differences (- golden, + index):\n{}", diff.len(), diff.join("\n"));
+    differences(&expected, &actual)
 }
 
 #[test]
-fn the_compare_sees_a_changed_kind_and_a_far_score() {
+fn fixture_stacks_match_their_goldens() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/timeline");
+    let root = tempfile::tempdir().expect("a temporary folder");
+    let mut failures = Vec::new();
+    for (bundle, name) in [("shop", "shop"), ("edge", "edge"), ("edge", "edge-top-empty")] {
+        let diff = check(&dir, root.path(), bundle, name);
+        if !diff.is_empty() {
+            failures.push(format!("{name}: {} differences (- golden, + index):\n{}", diff.len(), diff.join("\n")));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}
+
+#[test]
+fn the_compare_sees_kinds_scores_and_repeated_commits() {
     let base = json!({
         "types": [{"id": 0, "fqn": "p.A", "name": "A", "kind": "class", "module": 0, "test": false}],
-        "modules": ["m"], "prs": [], "edges": [],
-        "positions": [{"pos": 0, "sha": "s0"}, {"pos": 1, "sha": "s1"}],
+        "modules": ["m"], "edges": [],
+        "prs": [{"number": 2, "firstPos": 3, "lastPos": 2}],
+        "positions": [{"pos": 0, "sha": "s0"}, {"pos": 1, "sha": "s1"}, {"pos": 2, "sha": "s0"}],
         "changes": [{"pos": 1, "type": 0, "kind": "SIG"}],
-        "selections": {"whole": {"id": "whole", "from": 0, "to": 1, "touched": [0], "related": [],
-                                 "context": [{"type": 0, "score": 0.1234}]}},
+        "selections": {
+            "c:1": {"id": "c:1", "from": 0, "to": 1, "touched": [0], "related": [], "context": []},
+            "c:2": {"id": "c:2", "from": 1, "to": 2, "touched": [0], "related": [],
+                    "context": [{"type": 0, "score": 0.1234}]}
+        },
         "stats": {}
     });
     let flat = |v: Value| {
@@ -214,13 +236,18 @@ fn the_compare_sees_a_changed_kind_and_a_far_score() {
         lines(&normalise(v), "", &mut out);
         out
     };
+    // A position after the last is "end"; a repeated commit has a number.
+    assert!(flat(base.clone()).contains("/prs/0/firstPos = \"end\""));
+    assert!(flat(base.clone()).contains("/selections/c:s0#2/to = \"s0#2\""));
     let mut kind = base.clone();
     kind["changes"][0]["kind"] = json!("BODY");
     assert_eq!(differences(&flat(base.clone()), &flat(kind)).len(), 2);
+    // Scores must be the same, also in the last digit.
     let mut near = base.clone();
-    near["selections"]["whole"]["context"][0]["score"] = json!(0.12345);
-    assert!(differences(&flat(base.clone()), &flat(near)).is_empty());
-    let mut far = base.clone();
-    far["selections"]["whole"]["context"][0]["score"] = json!(0.13);
-    assert_eq!(differences(&flat(base), &flat(far)).len(), 2);
+    near["selections"]["c:2"]["context"][0]["score"] = json!(0.1235);
+    assert_eq!(differences(&flat(base.clone()), &flat(near)).len(), 2);
+    // The step into the second s0 is not the step into the first.
+    let mut moved = base.clone();
+    moved["selections"]["c:2"]["touched"] = json!([]);
+    assert_eq!(differences(&flat(base), &flat(moved)).len(), 2);
 }

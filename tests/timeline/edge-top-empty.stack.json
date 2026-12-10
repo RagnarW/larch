@@ -1,0 +1,39 @@
+{
+  "repo": "example/edge",
+  "baseOid": "71490235d9929590c7e2661310b4bdac2a5b6102",
+  "prs": [
+    {
+      "number": 1,
+      "title": "Add a cache",
+      "headRefName": "feat/a",
+      "headRefOid": "69d0e7be62d03dc84af8e648e50e3b453b587404",
+      "baseRefName": "dev",
+      "baseRefOid": "71490235d9929590c7e2661310b4bdac2a5b6102",
+      "state": "OPEN",
+      "isCrossRepository": false,
+      "body": "A cache for the store."
+    },
+    {
+      "number": 2,
+      "title": "Move util and change the writer",
+      "headRefName": "feat/b",
+      "headRefOid": "9f3c478ac40d0631eb46f48f10b0fa5252702821",
+      "baseRefName": "feat/a",
+      "baseRefOid": "69d0e7be62d03dc84af8e648e50e3b453b587404",
+      "state": "OPEN",
+      "isCrossRepository": false,
+      "body": ""
+    },
+    {
+      "number": 3,
+      "title": "An empty PR",
+      "headRefName": "feat/c",
+      "headRefOid": "9f3c478ac40d0631eb46f48f10b0fa5252702821",
+      "baseRefName": "feat/b",
+      "baseRefOid": "9f3c478ac40d0631eb46f48f10b0fa5252702821",
+      "state": "OPEN",
+      "isCrossRepository": false,
+      "body": ""
+    }
+  ]
+}

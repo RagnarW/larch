@@ -1,0 +1,14 @@
+# A file whose path and type name have letters outside ASCII. git quotes such a path in its output unless it is
+# asked not to, so a tool that reads the quoted form misses the file.
+=== p/Café.java
+package p;
+public class Café { }
+=== q/Menu.java
+package q;
+import p.Café;
+public class Menu { Café special; }
+--- types
+p.Café: class, m, main
+q.Menu: class, m, main
+--- edges
+q.Menu -> p.Café: field

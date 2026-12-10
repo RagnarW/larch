@@ -220,8 +220,11 @@ The fixture file holds the stack: `repo` (`owner/name`), `baseOid`, and `prs`, b
 - `selections`: `c:N` (the step into position N), `pr:N` (from the segment base to the head of the pull request),
   and `whole` (from the merge base of the bottom base and the top, to the top). Each has `touched` (the types of its
   change events), `related` and `context`.
-- `types`: each type that a change, an edge or a selection names. Its kind, module and test flag come from the first
-  graph that names it.
+- `types`: each type that a change, an edge or a selection names. Its kind, module and test flag come from the graph
+  that names it first, in build order; for a type that only edges name, from the first kept graph (segment bases and
+  pull request heads, in position order) that has it.
+- A type whose file moves to another module, or between main and test code, with the same content has no change
+  event, so its type entry can keep the old module or test flag. This is a known gap of the rules.
 - `stats`: the types and edges at the top position, the files parsed and read from the cache, and the time.
 - Not yet: `flows`, `proposal`, `proposals` and `sync`.
 
@@ -239,8 +242,13 @@ The fixture file holds the stack: `repo` (`owner/name`), `baseOid`, and `prs`, b
 
 ### Tests
 
-- **The shop fixture** (`tests/timeline/`): a git bundle of a made-up repository with a stack of three pull
-  requests, the stack file, and the expected timeline. The test clones the bundle, runs `larch index`, and
-  compares both after a normalisation: type ids become FQNs, positions become SHAs, lists whose order means nothing
-  become objects, and the fields that change between runs go. Scores may differ by 0.1 %.
+- **The fixture stacks** (`tests/timeline/`): git bundles of made-up repositories, stack files, and the expected
+  timelines. `shop` has three pull requests with new, moved and removed types and uses that start, stop and move.
+  `edge` has a merge commit, a pull request that is not restacked (its first position repeats a commit), one with no
+  commits, moves between packages, modules and test code, a kind change, and a path outside ASCII; `edge-top-empty`
+  stops at the empty pull request. The test clones the bundles, runs `larch index`, and compares after a
+  normalisation: type ids become FQNs, positions become SHAs (`#1`, `#2` for a repeated SHA, `end` for the position
+  after the last), lists whose order means nothing become objects, and the fields that change between runs go. All
+  other values, scores too, must be the same.
+- **Scores** are rounded half up on the shortest decimal form, to 4 significant digits.
 - **Large repositories:** the timeline of a real stack, compared in the same way with an expected file.

@@ -42,8 +42,17 @@ impl Git {
         Ok(self.run(&["merge-base", a, b])?.trim().to_string())
     }
 
+    /// Exit 0: an ancestor; exit 1: not one; else an error, for example an unknown commit.
     pub fn is_ancestor(&self, ancestor: &str, descendant: &str) -> Result<bool, Error> {
-        Ok(self.command().args(["merge-base", "--is-ancestor", ancestor, descendant]).status()?.success())
+        let output = self.command().args(["merge-base", "--is-ancestor", ancestor, descendant]).output()?;
+        match output.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => {
+                Err(format!("git merge-base --is-ancestor failed: {}", String::from_utf8_lossy(&output.stderr).trim())
+                    .into())
+            }
+        }
     }
 
     /// The commits on the first-parent chain from `from` (not included) to `to` (included), oldest first.

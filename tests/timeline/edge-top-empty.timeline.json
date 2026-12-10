@@ -1,0 +1,1121 @@
+{
+  "formatVersion": 1,
+  "key": {
+    "repo": "example/edge",
+    "baseOid": "8ffe16a025e658bdaaf85a72ec6e85b9ebfa44e7",
+    "prs": [
+      1,
+      2,
+      3
+    ],
+    "headOids": [
+      "69d0e7be62d03dc84af8e648e50e3b453b587404",
+      "9f3c478ac40d0631eb46f48f10b0fa5252702821",
+      "9f3c478ac40d0631eb46f48f10b0fa5252702821"
+    ]
+  },
+  "generatedAt": "2000-01-01T00:00:00Z",
+  "warnings": [
+    "#1 has 1 merge commit(s): [7c27e3a152]. Their steps show only what the merge changed itself, not what came in from the other branch.",
+    "#2 does not contain the current head of the PR below it (not restacked). It is shown against its own base 6284765bf6.",
+    "#3 has no commits of its own."
+  ],
+  "prs": [
+    {
+      "number": 1,
+      "kind": "pr",
+      "title": "Add a cache",
+      "url": "https://github.com/example/edge/pull/1",
+      "headRefName": "feat/a",
+      "headOid": "69d0e7be62d03dc84af8e648e50e3b453b587404",
+      "segmentBase": "71490235d9929590c7e2661310b4bdac2a5b6102",
+      "linear": true,
+      "firstPos": 1,
+      "lastPos": 3,
+      "mergeCommits": 1,
+      "description": "A cache for the store."
+    },
+    {
+      "number": 2,
+      "kind": "pr",
+      "title": "Move util and change the writer",
+      "url": "https://github.com/example/edge/pull/2",
+      "headRefName": "feat/b",
+      "headOid": "9f3c478ac40d0631eb46f48f10b0fa5252702821",
+      "segmentBase": "6284765bf6b1074345ac20e7834a1b7a7506c44c",
+      "linear": false,
+      "firstPos": 5,
+      "lastPos": 7,
+      "mergeCommits": 0,
+      "description": ""
+    },
+    {
+      "number": 3,
+      "kind": "pr",
+      "title": "An empty PR",
+      "url": "https://github.com/example/edge/pull/3",
+      "headRefName": "feat/c",
+      "headOid": "9f3c478ac40d0631eb46f48f10b0fa5252702821",
+      "segmentBase": "9f3c478ac40d0631eb46f48f10b0fa5252702821",
+      "linear": true,
+      "firstPos": 8,
+      "lastPos": 7,
+      "mergeCommits": 0,
+      "description": ""
+    }
+  ],
+  "positions": [
+    {
+      "pos": 0,
+      "sha": "8ffe16a025e658bdaaf85a72ec6e85b9ebfa44e7",
+      "subject": "Base code",
+      "body": "",
+      "prBoundary": false,
+      "breakBefore": false,
+      "kind": "base"
+    },
+    {
+      "pos": 1,
+      "sha": "6284765bf6b1074345ac20e7834a1b7a7506c44c",
+      "subject": "Add a cache",
+      "body": "Body line one.\n\nSecond paragraph.",
+      "pr": 1,
+      "prBoundary": false,
+      "breakBefore": false,
+      "kind": "commit"
+    },
+    {
+      "pos": 2,
+      "sha": "7c27e3a1523a6af8e7c38218d85fc34632f89e36",
+      "subject": "Merge dev",
+      "body": "",
+      "pr": 1,
+      "prBoundary": false,
+      "breakBefore": false,
+      "kind": "commit"
+    },
+    {
+      "pos": 3,
+      "sha": "69d0e7be62d03dc84af8e648e50e3b453b587404",
+      "subject": "Service uses the cache",
+      "body": "",
+      "pr": 1,
+      "prBoundary": true,
+      "breakBefore": false,
+      "kind": "commit"
+    },
+    {
+      "pos": 4,
+      "sha": "6284765bf6b1074345ac20e7834a1b7a7506c44c",
+      "subject": "Add a cache",
+      "body": "Body line one.\n\nSecond paragraph.",
+      "pr": 2,
+      "prBoundary": false,
+      "breakBefore": true,
+      "kind": "commit"
+    },
+    {
+      "pos": 5,
+      "sha": "97e01cecc6f4c46291130d6268c95945b3047693",
+      "subject": "Move util",
+      "body": "",
+      "pr": 2,
+      "prBoundary": false,
+      "breakBefore": false,
+      "kind": "commit"
+    },
+    {
+      "pos": 6,
+      "sha": "4b7b936eda4eac5cd4b5c5c89374c9751df7ccfa",
+      "subject": "Writer is an interface",
+      "body": "",
+      "pr": 2,
+      "prBoundary": false,
+      "breakBefore": false,
+      "kind": "commit"
+    },
+    {
+      "pos": 7,
+      "sha": "9f3c478ac40d0631eb46f48f10b0fa5252702821",
+      "subject": "Store uses the cache",
+      "body": "",
+      "pr": 2,
+      "prBoundary": true,
+      "breakBefore": false,
+      "kind": "commit"
+    }
+  ],
+  "modules": [
+    "core",
+    "app"
+  ],
+  "types": [
+    {
+      "id": 0,
+      "fqn": "org.example.core.Reader",
+      "name": "Reader",
+      "kind": "class",
+      "module": 0,
+      "test": false
+    },
+    {
+      "id": 1,
+      "fqn": "org.example.core.Cache",
+      "name": "Cache",
+      "kind": "class",
+      "module": 0,
+      "test": false
+    },
+    {
+      "id": 2,
+      "fqn": "org.example.core.Store",
+      "name": "Store",
+      "kind": "class",
+      "module": 0,
+      "test": false
+    },
+    {
+      "id": 3,
+      "fqn": "org.example.app.Service",
+      "name": "Service",
+      "kind": "class",
+      "module": 1,
+      "test": false
+    },
+    {
+      "id": 4,
+      "fqn": "org.example.core.Util",
+      "name": "Util",
+      "kind": "class",
+      "module": 0,
+      "test": false
+    },
+    {
+      "id": 5,
+      "fqn": "org.example.core.Writer",
+      "name": "Writer",
+      "kind": "class",
+      "module": 0,
+      "test": false
+    },
+    {
+      "id": 6,
+      "fqn": "org.example.core.Extra",
+      "name": "Extra",
+      "kind": "class",
+      "module": 0,
+      "test": false
+    },
+    {
+      "id": 7,
+      "fqn": "org.example.core.Cr\u00e8me",
+      "name": "Cr\u00e8me",
+      "kind": "class",
+      "module": 0,
+      "test": false
+    },
+    {
+      "id": 8,
+      "fqn": "org.example.core.Mover",
+      "name": "Mover",
+      "kind": "class",
+      "module": 0,
+      "test": false
+    },
+    {
+      "id": 9,
+      "fqn": "org.example.app.App",
+      "name": "App",
+      "kind": "class",
+      "module": 1,
+      "test": false
+    },
+    {
+      "id": 10,
+      "fqn": "org.example.core.Fresh",
+      "name": "Fresh",
+      "kind": "class",
+      "module": 0,
+      "test": false
+    },
+    {
+      "id": 11,
+      "fqn": "org.example.util.Util",
+      "name": "Util",
+      "kind": "class",
+      "module": 0,
+      "test": false
+    },
+    {
+      "id": 12,
+      "fqn": "org.example.core.StoreIT",
+      "name": "StoreIT",
+      "kind": "class",
+      "module": 0,
+      "test": true
+    },
+    {
+      "id": 13,
+      "fqn": "org.example.core.StoreTest",
+      "name": "StoreTest",
+      "kind": "class",
+      "module": 0,
+      "test": true
+    }
+  ],
+  "changes": [
+    {
+      "pos": 1,
+      "type": 1,
+      "kind": "ADDED"
+    },
+    {
+      "pos": 2,
+      "type": 0,
+      "kind": "SIG"
+    },
+    {
+      "pos": 3,
+      "type": 3,
+      "kind": "SIG"
+    },
+    {
+      "pos": 4,
+      "type": 10,
+      "kind": "REMOVED"
+    },
+    {
+      "pos": 4,
+      "type": 3,
+      "kind": "SIG",
+      "members": [
+        "cache"
+      ]
+    },
+    {
+      "pos": 4,
+      "type": 0,
+      "kind": "SIG",
+      "members": [
+        "cache",
+        "read"
+      ]
+    },
+    {
+      "pos": 4,
+      "type": 5,
+      "kind": "SIG",
+      "members": [
+        "flush",
+        "r"
+      ]
+    },
+    {
+      "pos": 5,
+      "type": 11,
+      "kind": "MOVED",
+      "movedFrom": 4
+    },
+    {
+      "pos": 6,
+      "type": 5,
+      "kind": "SIG",
+      "members": [
+        "write"
+      ]
+    },
+    {
+      "pos": 7,
+      "type": 2,
+      "kind": "SIG",
+      "members": [
+        "reader"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "source": 3,
+      "target": 1,
+      "intervals": [
+        {
+          "from": 3,
+          "to": 4,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 10,
+      "target": 2,
+      "intervals": [
+        {
+          "from": 2,
+          "to": 4,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 0,
+      "target": 1,
+      "intervals": [
+        {
+          "from": 2,
+          "to": 4,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 5,
+      "target": 0,
+      "intervals": [
+        {
+          "from": 2,
+          "to": 4,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 3,
+      "target": 4,
+      "intervals": [
+        {
+          "from": 0,
+          "to": 5,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 4,
+      "target": 2,
+      "intervals": [
+        {
+          "from": 0,
+          "to": 5,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 2,
+      "target": 0,
+      "intervals": [
+        {
+          "from": 0,
+          "to": 7,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 12,
+      "target": 5,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 1,
+      "target": 2,
+      "intervals": [
+        {
+          "from": 1,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 2,
+      "target": 5,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 0,
+      "target": 2,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 11,
+      "target": 2,
+      "intervals": [
+        {
+          "from": 5,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 3,
+      "target": 2,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 2,
+      "target": 1,
+      "intervals": [
+        {
+          "from": 7,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 9,
+      "target": 3,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 8,
+      "target": 2,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 13,
+      "target": 2,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 6,
+      "target": 5,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 3,
+      "target": 11,
+      "intervals": [
+        {
+          "from": 5,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 12,
+      "target": 2,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 3,
+      "target": 6,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 7,
+      "target": 2,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 1,
+      "target": 0,
+      "intervals": [
+        {
+          "from": 1,
+          "kind": 4
+        }
+      ]
+    }
+  ],
+  "selections": {
+    "pr:1": {
+      "id": "pr:1",
+      "label": "#1 Add a cache",
+      "from": 0,
+      "to": 3,
+      "touched": [
+        1,
+        3,
+        0
+      ],
+      "related": [
+        {
+          "type": 2,
+          "score": 0.09364,
+          "state": "NEWLY_USED",
+          "startedBy": [
+            1
+          ],
+          "stoppedBy": []
+        }
+      ],
+      "context": [
+        {
+          "type": 5,
+          "score": 0.06026
+        },
+        {
+          "type": 6,
+          "score": 0.04824
+        },
+        {
+          "type": 4,
+          "score": 0.04723
+        },
+        {
+          "type": 9,
+          "score": 0.03234
+        },
+        {
+          "type": 7,
+          "score": 0.02354
+        },
+        {
+          "type": 10,
+          "score": 0.02354
+        },
+        {
+          "type": 8,
+          "score": 0.02354
+        }
+      ]
+    },
+    "pr:2": {
+      "id": "pr:2",
+      "label": "#2 Move util and change the writer",
+      "from": 4,
+      "to": 7,
+      "touched": [
+        11,
+        2,
+        5
+      ],
+      "related": [
+        {
+          "type": 1,
+          "score": 0.05329,
+          "state": "NEWLY_USED",
+          "startedBy": [
+            2
+          ],
+          "stoppedBy": []
+        },
+        {
+          "type": 0,
+          "score": 0.05329,
+          "state": "NO_LONGER_USED",
+          "startedBy": [],
+          "stoppedBy": [
+            2
+          ]
+        }
+      ],
+      "context": [
+        {
+          "type": 3,
+          "score": 0.08877
+        },
+        {
+          "type": 6,
+          "score": 0.07037
+        },
+        {
+          "type": 7,
+          "score": 0.03625
+        },
+        {
+          "type": 8,
+          "score": 0.03625
+        },
+        {
+          "type": 9,
+          "score": 0.03157
+        }
+      ]
+    },
+    "pr:3": {
+      "id": "pr:3",
+      "label": "#3 An empty PR",
+      "from": 7,
+      "to": 7,
+      "touched": [],
+      "related": [],
+      "context": []
+    },
+    "whole": {
+      "id": "whole",
+      "label": "Whole stack",
+      "from": 0,
+      "to": 7,
+      "touched": [
+        1,
+        11,
+        2,
+        5
+      ],
+      "related": [
+        {
+          "type": 0,
+          "score": 0.0692,
+          "state": "REFACTOR_MOVE",
+          "startedBy": [
+            1
+          ],
+          "stoppedBy": [
+            2
+          ]
+        }
+      ],
+      "context": [
+        {
+          "type": 3,
+          "score": 0.08041
+        },
+        {
+          "type": 6,
+          "score": 0.06167
+        },
+        {
+          "type": 7,
+          "score": 0.0359
+        },
+        {
+          "type": 8,
+          "score": 0.0359
+        },
+        {
+          "type": 9,
+          "score": 0.02859
+        }
+      ]
+    },
+    "c:1": {
+      "id": "c:1",
+      "label": "6284765bf6 Add a cache",
+      "from": 0,
+      "to": 1,
+      "touched": [
+        1
+      ],
+      "related": [
+        {
+          "type": 2,
+          "score": 0.1296,
+          "state": "NEWLY_USED",
+          "startedBy": [
+            1
+          ],
+          "stoppedBy": []
+        },
+        {
+          "type": 0,
+          "score": 0.1169,
+          "state": "NEWLY_USED",
+          "startedBy": [
+            1
+          ],
+          "stoppedBy": []
+        }
+      ],
+      "context": [
+        {
+          "type": 3,
+          "score": 0.05534
+        },
+        {
+          "type": 4,
+          "score": 0.04606
+        },
+        {
+          "type": 5,
+          "score": 0.04455
+        },
+        {
+          "type": 6,
+          "score": 0.03556
+        },
+        {
+          "type": 7,
+          "score": 0.03482
+        },
+        {
+          "type": 8,
+          "score": 0.03482
+        },
+        {
+          "type": 9,
+          "score": 0.01968
+        }
+      ]
+    },
+    "c:2": {
+      "id": "c:2",
+      "label": "7c27e3a152 Merge dev",
+      "from": 1,
+      "to": 2,
+      "touched": [
+        0
+      ],
+      "related": [
+        {
+          "type": 1,
+          "score": 0.08316,
+          "state": "NEWLY_USED",
+          "startedBy": [
+            0
+          ],
+          "stoppedBy": []
+        }
+      ],
+      "context": [
+        {
+          "type": 2,
+          "score": 0.1066
+        },
+        {
+          "type": 5,
+          "score": 0.08304
+        },
+        {
+          "type": 3,
+          "score": 0.04929
+        },
+        {
+          "type": 6,
+          "score": 0.04363
+        },
+        {
+          "type": 4,
+          "score": 0.03746
+        },
+        {
+          "type": 7,
+          "score": 0.0268
+        },
+        {
+          "type": 10,
+          "score": 0.0268
+        },
+        {
+          "type": 8,
+          "score": 0.0268
+        },
+        {
+          "type": 9,
+          "score": 0.01752
+        }
+      ]
+    },
+    "c:3": {
+      "id": "c:3",
+      "label": "69d0e7be62 Service uses the cache",
+      "from": 2,
+      "to": 3,
+      "touched": [
+        3
+      ],
+      "related": [
+        {
+          "type": 1,
+          "score": 0.0638,
+          "state": "NEWLY_USED",
+          "startedBy": [
+            3
+          ],
+          "stoppedBy": []
+        }
+      ],
+      "context": [
+        {
+          "type": 2,
+          "score": 0.08599
+        },
+        {
+          "type": 4,
+          "score": 0.06184
+        },
+        {
+          "type": 6,
+          "score": 0.06067
+        },
+        {
+          "type": 9,
+          "score": 0.05155
+        },
+        {
+          "type": 5,
+          "score": 0.04928
+        },
+        {
+          "type": 0,
+          "score": 0.04696
+        },
+        {
+          "type": 7,
+          "score": 0.02162
+        },
+        {
+          "type": 10,
+          "score": 0.02162
+        },
+        {
+          "type": 8,
+          "score": 0.02162
+        }
+      ]
+    },
+    "c:4": {
+      "id": "c:4",
+      "label": "6284765bf6 Add a cache",
+      "from": 3,
+      "to": 4,
+      "touched": [
+        10,
+        3,
+        0,
+        5
+      ],
+      "related": [
+        {
+          "type": 1,
+          "score": 0.06687,
+          "state": "NO_LONGER_USED",
+          "startedBy": [],
+          "stoppedBy": [
+            3,
+            0
+          ]
+        }
+      ],
+      "context": [
+        {
+          "type": 6,
+          "score": 0.07476
+        },
+        {
+          "type": 4,
+          "score": 0.05816
+        },
+        {
+          "type": 9,
+          "score": 0.03823
+        },
+        {
+          "type": 7,
+          "score": 0.03058
+        },
+        {
+          "type": 8,
+          "score": 0.03058
+        }
+      ]
+    },
+    "c:5": {
+      "id": "c:5",
+      "label": "97e01cecc6 Move util",
+      "from": 4,
+      "to": 5,
+      "touched": [
+        11
+      ],
+      "related": [],
+      "context": [
+        {
+          "type": 2,
+          "score": 0.1166
+        },
+        {
+          "type": 3,
+          "score": 0.1114
+        },
+        {
+          "type": 6,
+          "score": 0.05458
+        },
+        {
+          "type": 5,
+          "score": 0.04968
+        },
+        {
+          "type": 1,
+          "score": 0.04606
+        },
+        {
+          "type": 0,
+          "score": 0.04606
+        },
+        {
+          "type": 9,
+          "score": 0.0396
+        },
+        {
+          "type": 7,
+          "score": 0.03134
+        },
+        {
+          "type": 8,
+          "score": 0.03134
+        }
+      ]
+    },
+    "c:6": {
+      "id": "c:6",
+      "label": "4b7b936eda Writer is an interface",
+      "from": 5,
+      "to": 6,
+      "touched": [
+        5
+      ],
+      "related": [],
+      "context": [
+        {
+          "type": 2,
+          "score": 0.1128
+        },
+        {
+          "type": 6,
+          "score": 0.1084
+        },
+        {
+          "type": 3,
+          "score": 0.08009
+        },
+        {
+          "type": 11,
+          "score": 0.04968
+        },
+        {
+          "type": 1,
+          "score": 0.04455
+        },
+        {
+          "type": 0,
+          "score": 0.04455
+        },
+        {
+          "type": 7,
+          "score": 0.03031
+        },
+        {
+          "type": 8,
+          "score": 0.03031
+        },
+        {
+          "type": 9,
+          "score": 0.02848
+        }
+      ]
+    },
+    "c:7": {
+      "id": "c:7",
+      "label": "9f3c478ac4 Store uses the cache",
+      "from": 6,
+      "to": 7,
+      "touched": [
+        2
+      ],
+      "related": [
+        {
+          "type": 1,
+          "score": 0.06925,
+          "state": "NEWLY_USED",
+          "startedBy": [
+            2
+          ],
+          "stoppedBy": []
+        },
+        {
+          "type": 0,
+          "score": 0.06925,
+          "state": "NO_LONGER_USED",
+          "startedBy": [],
+          "stoppedBy": [
+            2
+          ]
+        }
+      ],
+      "context": [
+        {
+          "type": 3,
+          "score": 0.07487
+        },
+        {
+          "type": 11,
+          "score": 0.06232
+        },
+        {
+          "type": 5,
+          "score": 0.06027
+        },
+        {
+          "type": 6,
+          "score": 0.04811
+        },
+        {
+          "type": 7,
+          "score": 0.04712
+        },
+        {
+          "type": 8,
+          "score": 0.04712
+        },
+        {
+          "type": 9,
+          "score": 0.02662
+        }
+      ]
+    }
+  },
+  "stats": {
+    "typesInIndex": 12,
+    "edgesInIndex": 16,
+    "filesParsed": 0,
+    "filesFromCache": 20,
+    "indexMillis": 1696
+  }
+}
