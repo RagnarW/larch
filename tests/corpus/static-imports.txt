@@ -1,0 +1,28 @@
+# Static imports: a body edge to the type that holds the member, also for a member of a nested type.
+=== p/Constants.java
+package p;
+public class Constants { public static final int MAX = 1; }
+=== p/Util.java
+package p;
+public class Util { public static void helper() { } }
+=== p/Outer.java
+package p;
+public class Outer { public static class Inner { public static final int VALUE = 2; } }
+=== q/User.java
+package q;
+import static p.Constants.MAX;
+import static p.Util.*;
+import static p.Outer.Inner.VALUE;
+public class User {
+    int x = MAX + VALUE;
+    void f() { helper(); }
+}
+--- types
+p.Constants: class, m, main
+p.Outer: class, m, main
+p.Util: class, m, main
+q.User: class, m, main
+--- edges
+q.User -> p.Constants: body
+q.User -> p.Outer: body
+q.User -> p.Util: body

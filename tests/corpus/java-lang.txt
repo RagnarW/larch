@@ -1,0 +1,20 @@
+# A type in the same package hides a java.lang type of the same name. A type of another package does not, unless it
+# is imported.
+=== q/User.java
+package q;
+public class User {
+    String name;
+    Object object;
+}
+=== q/String.java
+package q;
+public class String { }
+=== p/Object.java
+package p;
+public class Object { }
+--- types
+p.Object: class, m, main
+q.String: class, m, main
+q.User: class, m, main
+--- edges
+q.User -> q.String: field

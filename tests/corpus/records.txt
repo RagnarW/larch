@@ -1,0 +1,25 @@
+# Records: components are signature edges, like constructor parameters.
+=== p/Point.java
+package p;
+public record Point(Coord x, Coord y) implements Shape {
+    public Point { Check.valid(x); }
+    static Point origin() { return new Point(null, null); }
+}
+=== p/Coord.java
+package p;
+public class Coord { }
+=== p/Shape.java
+package p;
+public interface Shape { }
+=== p/Check.java
+package p;
+public class Check { static void valid(Object o) { } }
+--- types
+p.Check: class, m, main
+p.Coord: class, m, main
+p.Point: record, m, main
+p.Shape: interface, m, main
+--- edges
+p.Point -> p.Check: body
+p.Point -> p.Coord: signature
+p.Point -> p.Shape: implements

@@ -1,0 +1,23 @@
+# Local variables with var: the type comes from the expression, not from var.
+=== p/Thing.java
+package p;
+public class Thing { }
+=== q/Store.java
+package q;
+public class Store { static Object load() { return null; } }
+=== q/User.java
+package q;
+import p.Thing;
+public class User {
+    void f() {
+        var thing = new Thing();
+        var loaded = Store.load();
+    }
+}
+--- types
+p.Thing: class, m, main
+q.Store: class, m, main
+q.User: class, m, main
+--- edges
+q.User -> p.Thing: body, creates
+q.User -> q.Store: body

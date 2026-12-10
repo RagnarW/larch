@@ -1,0 +1,26 @@
+# Lambdas and method references are body edges.
+# known: a constructor reference (Task::new) is not a "creates" edge. Only new T() is.
+=== p/Factory.java
+package p;
+public class Factory { public static Object make() { return null; } }
+=== p/Task.java
+package p;
+public class Task { public static void accept(String s) { } }
+=== q/Runner.java
+package q;
+import p.Factory;
+import p.Task;
+public class Runner {
+    void run(java.util.List<String> xs) {
+        Runnable r = () -> Factory.make();
+        xs.forEach(Task::accept);
+        java.util.function.Supplier<Task> s = Task::new;
+    }
+}
+--- types
+p.Factory: class, m, main
+p.Task: class, m, main
+q.Runner: class, m, main
+--- edges
+q.Runner -> p.Factory: body
+q.Runner -> p.Task: body

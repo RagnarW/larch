@@ -1,0 +1,16 @@
+# package-info.java and module-info.java parse, but they declare no types. An annotation on a package is not an
+# edge.
+=== p/package-info.java
+@Marker
+package p;
+=== module-info.java
+module m {
+    exports p;
+}
+=== p/Marker.java
+package p;
+public @interface Marker { }
+--- types
+p.Marker: annotation, m, main
+--- edges
+(none)

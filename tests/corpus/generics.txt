@@ -1,0 +1,43 @@
+# Generics: type arguments and bounds. A type argument in extends or implements is a signature edge, not extends.
+=== p/Box.java
+package p;
+import java.util.List;
+import java.util.Map;
+public class Box<T extends Item> {
+    List<Item> items;
+    Map<String, Tag> tags;
+    public <R extends Result> R get(Key key) { return null; }
+}
+=== p/Base.java
+package p;
+public class Base<X> { }
+=== p/Sub.java
+package p;
+public class Sub extends Base<Item> { }
+=== p/Item.java
+package p;
+public class Item { }
+=== p/Tag.java
+package p;
+public class Tag { }
+=== p/Result.java
+package p;
+public class Result { }
+=== p/Key.java
+package p;
+public class Key { }
+--- types
+p.Base: class, m, main
+p.Box: class, m, main
+p.Item: class, m, main
+p.Key: class, m, main
+p.Result: class, m, main
+p.Sub: class, m, main
+p.Tag: class, m, main
+--- edges
+p.Box -> p.Item: field, signature
+p.Box -> p.Key: signature
+p.Box -> p.Result: signature
+p.Box -> p.Tag: field
+p.Sub -> p.Base: extends
+p.Sub -> p.Item: signature

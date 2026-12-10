@@ -1,0 +1,41 @@
+# The path gives the module and the test flag: MODULE/src/(main|test|integration)/java/... Test and integration code
+# are test code. Java files in other source folders are not read. The kind of each type is in the types.
+=== services/billing/src/main/java/b/Invoice.java
+package b;
+public class Invoice { }
+=== services/billing/src/test/java/b/InvoiceTest.java
+package b;
+public class InvoiceTest { Invoice invoice; }
+=== services/billing/src/integration/java/b/InvoiceIT.java
+package b;
+public class InvoiceIT { Invoice invoice; }
+=== services/billing/src/jmh/java/b/InvoiceBench.java
+package b;
+public class InvoiceBench { Invoice invoice; }
+=== tools/src/main/java/k/Base.java
+package k;
+public abstract class Base { }
+=== tools/src/main/java/k/Api.java
+package k;
+public interface Api { }
+=== tools/src/main/java/k/Mode.java
+package k;
+public enum Mode { ON, OFF }
+=== tools/src/main/java/k/Pair.java
+package k;
+public record Pair(int a, int b) { }
+=== tools/src/main/java/k/Tag.java
+package k;
+public @interface Tag { }
+--- types
+b.Invoice: class, services/billing, main
+b.InvoiceIT: class, services/billing, test
+b.InvoiceTest: class, services/billing, test
+k.Api: interface, tools, main
+k.Base: abstract class, tools, main
+k.Mode: enum, tools, main
+k.Pair: record, tools, main
+k.Tag: annotation, tools, main
+--- edges
+b.InvoiceIT -> b.Invoice: field
+b.InvoiceTest -> b.Invoice: field

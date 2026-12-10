@@ -1,0 +1,42 @@
+# Type patterns and record patterns, in switch and in instanceof, are body edges. The types in a nested record
+# pattern count too.
+=== p/Shapes.java
+package p;
+public final class Shapes {
+    static double area(Shape s) {
+        return switch (s) {
+            case Circle c -> c.r() * c.r();
+            case Square(Side side) -> side.length() * side.length();
+            default -> 0.0;
+        };
+    }
+    static boolean round(Object o) {
+        return o instanceof Circle(var r) && r > 0;
+    }
+}
+=== p/Shape.java
+package p;
+public interface Shape { }
+=== p/Circle.java
+package p;
+public record Circle(double r) implements Shape { }
+=== p/Square.java
+package p;
+public record Square(Side side) implements Shape { }
+=== p/Side.java
+package p;
+public record Side(double length) { }
+--- types
+p.Circle: record, m, main
+p.Shape: interface, m, main
+p.Shapes: class, m, main
+p.Side: record, m, main
+p.Square: record, m, main
+--- edges
+p.Circle -> p.Shape: implements
+p.Shapes -> p.Circle: body
+p.Shapes -> p.Shape: signature
+p.Shapes -> p.Side: body
+p.Shapes -> p.Square: body
+p.Square -> p.Shape: implements
+p.Square -> p.Side: signature

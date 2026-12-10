@@ -1,0 +1,20 @@
+# A sealed type names its subtypes in the permits clause. Like other types in the declaration, they are signature
+# edges.
+=== p/Vehicle.java
+package p;
+public sealed interface Vehicle permits Car, Truck { }
+=== p/Car.java
+package p;
+public final class Car implements Vehicle { }
+=== p/Truck.java
+package p;
+public non-sealed class Truck implements Vehicle { }
+--- types
+p.Car: class, m, main
+p.Truck: class, m, main
+p.Vehicle: interface, m, main
+--- edges
+p.Car -> p.Vehicle: implements
+p.Truck -> p.Vehicle: implements
+p.Vehicle -> p.Car: signature
+p.Vehicle -> p.Truck: signature

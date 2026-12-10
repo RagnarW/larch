@@ -1,0 +1,41 @@
+# A simple name resolves in this order: a single-type import, then the same package, then a wildcard import.
+=== q/User.java
+package q;
+import p.*;
+import r.Name;
+public class User {
+    Name a;
+    Local b;
+    Shared c;
+    Missing d;
+}
+=== q/Local.java
+package q;
+public class Local { }
+=== q/Name.java
+package q;
+public class Name { }
+=== p/Local.java
+package p;
+public class Local { }
+=== p/Name.java
+package p;
+public class Name { }
+=== p/Shared.java
+package p;
+public class Shared { }
+=== r/Name.java
+package r;
+public class Name { }
+--- types
+p.Local: class, m, main
+p.Name: class, m, main
+p.Shared: class, m, main
+q.Local: class, m, main
+q.Name: class, m, main
+q.User: class, m, main
+r.Name: class, m, main
+--- edges
+q.User -> p.Shared: field
+q.User -> q.Local: field
+q.User -> r.Name: field

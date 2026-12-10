@@ -1,0 +1,14 @@
+# A nested type that a class inherits from its supertype.
+# known: the resolver does not follow inheritance, so Config has no edge. The Java compiler finds p.Base.Config.
+=== p/Base.java
+package p;
+public class Base { public static class Config { } }
+=== q/Sub.java
+package q;
+import p.Base;
+public class Sub extends Base { Config config; }
+--- types
+p.Base: class, m, main
+q.Sub: class, m, main
+--- edges
+q.Sub -> p.Base: extends

@@ -1,0 +1,59 @@
+# The kind of an edge comes from where the name is: extends, implements, field, signature (method, constructor,
+# type parameter), body (code and annotations), and creates (new T()).
+=== p/A.java
+package p;
+public interface A { }
+=== p/B.java
+package p;
+public interface B extends A { }
+=== p/C.java
+package p;
+public abstract class C implements B { }
+=== p/D.java
+package p;
+public class D extends C implements A, Comparable<D> {
+    E e;
+    public F f() { return null; }
+    D(G g) throws H { I.x(); new J(); }
+    public int compareTo(D other) { return 0; }
+}
+=== p/E.java
+package p;
+public class E { }
+=== p/F.java
+package p;
+public class F { }
+=== p/G.java
+package p;
+public class G { }
+=== p/H.java
+package p;
+public class H extends Exception { }
+=== p/I.java
+package p;
+public class I { static void x() { } }
+=== p/J.java
+package p;
+public class J { }
+--- types
+p.A: interface, m, main
+p.B: interface, m, main
+p.C: abstract class, m, main
+p.D: class, m, main
+p.E: class, m, main
+p.F: class, m, main
+p.G: class, m, main
+p.H: class, m, main
+p.I: class, m, main
+p.J: class, m, main
+--- edges
+p.B -> p.A: extends
+p.C -> p.B: implements
+p.D -> p.A: implements
+p.D -> p.C: extends
+p.D -> p.E: field
+p.D -> p.F: signature
+p.D -> p.G: signature
+p.D -> p.H: signature
+p.D -> p.I: body
+p.D -> p.J: body, creates

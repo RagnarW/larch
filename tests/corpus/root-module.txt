@@ -1,0 +1,17 @@
+# A project with one module can have its source folders at the root of the repository. Its module is ".".
+=== src/main/java/p/App.java
+package p;
+public class App { Service service; }
+=== src/main/java/p/Service.java
+package p;
+public class Service { }
+=== src/test/java/p/AppTest.java
+package p;
+public class AppTest { App app; }
+--- types
+p.App: class, ., main
+p.AppTest: class, ., test
+p.Service: class, ., main
+--- edges
+p.App -> p.Service: field
+p.AppTest -> p.App: field

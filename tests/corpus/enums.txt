@@ -1,0 +1,32 @@
+# Enums: implements, constructor arguments of constants, and constant bodies.
+=== p/Mode.java
+package p;
+public enum Mode implements Named {
+    FAST(new Speed()),
+    SLOW(null) { void x() { Helper.go(); } };
+    Mode(Speed speed) { }
+}
+=== p/Named.java
+package p;
+public interface Named { }
+=== p/Speed.java
+package p;
+public class Speed { }
+=== p/Helper.java
+package p;
+public class Helper { static void go() { } }
+=== q/User.java
+package q;
+import p.Mode;
+public class User { Mode mode = Mode.FAST; }
+--- types
+p.Helper: class, m, main
+p.Mode: enum, m, main
+p.Named: interface, m, main
+p.Speed: class, m, main
+q.User: class, m, main
+--- edges
+p.Mode -> p.Helper: body
+p.Mode -> p.Named: implements
+p.Mode -> p.Speed: signature, body, creates
+q.User -> p.Mode: field, body

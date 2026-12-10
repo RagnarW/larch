@@ -1,0 +1,25 @@
+# Fully qualified names, in a type and as the scope of a call.
+=== p/Thing.java
+package p;
+public class Thing { }
+=== p/Util.java
+package p;
+public class Util { public static void run() { } }
+=== p/Other.java
+package p;
+public class Other { }
+=== q/User.java
+package q;
+public class User {
+    p.Thing thing;
+    void f() { p.Util.run(); new p.Other(); }
+}
+--- types
+p.Other: class, m, main
+p.Thing: class, m, main
+p.Util: class, m, main
+q.User: class, m, main
+--- edges
+q.User -> p.Other: body, creates
+q.User -> p.Thing: field
+q.User -> p.Util: body

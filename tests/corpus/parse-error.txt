@@ -1,0 +1,18 @@
+# A file with a syntax error gives no types, also when a parser could read a part of it. A name that points to a
+# type in that file does not resolve.
+=== p/Broken.java
+package p;
+public class Broken { void f( { }
+=== p/Good.java
+package p;
+public class Good { Broken broken; Other other; }
+=== p/Other.java
+package p;
+public class Other { }
+--- types
+p.Good: class, m, main
+p.Other: class, m, main
+--- errors
+p/Broken.java
+--- edges
+p.Good -> p.Other: field

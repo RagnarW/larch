@@ -1,0 +1,34 @@
+# Annotations: a use of an annotation is a body edge. Member types are signature edges, defaults are body edges.
+=== p/Marker.java
+package p;
+public @interface Marker {
+    Level level() default Level.LOW;
+    Class<? extends Plugin> type();
+}
+=== p/Level.java
+package p;
+public enum Level { LOW, HIGH }
+=== p/Plugin.java
+package p;
+public interface Plugin { }
+=== p/Impl.java
+package p;
+public class Impl implements Plugin { }
+=== q/Used.java
+package q;
+import p.Impl;
+import p.Marker;
+@Marker(type = Impl.class)
+public class Used { }
+--- types
+p.Impl: class, m, main
+p.Level: enum, m, main
+p.Marker: annotation, m, main
+p.Plugin: interface, m, main
+q.Used: class, m, main
+--- edges
+p.Impl -> p.Plugin: implements
+p.Marker -> p.Level: signature, body
+p.Marker -> p.Plugin: signature
+q.Used -> p.Impl: body
+q.Used -> p.Marker: body

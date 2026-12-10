@@ -1,0 +1,39 @@
+# A type parameter or a nested type hides a top-level type of the same name: no edge.
+# known: the tool hides the name in the whole top-level type, wherever the type parameter or nested type is declared.
+# The Java compiler hides it only in its scope: Other resolves Key to q.Key and Value to q.Value.
+=== q/User.java
+package q;
+public class User<Item> {
+    Item item;
+    static class Thing { }
+    Thing thing;
+}
+=== q/Other.java
+package q;
+public class Other {
+    <Key> void put(Key key) { }
+    Key key;
+    static class Inner { static class Value { } }
+    Value value;
+}
+=== q/Item.java
+package q;
+public class Item { }
+=== q/Thing.java
+package q;
+public class Thing { }
+=== q/Key.java
+package q;
+public class Key { }
+=== q/Value.java
+package q;
+public class Value { }
+--- types
+q.Item: class, m, main
+q.Key: class, m, main
+q.Other: class, m, main
+q.Thing: class, m, main
+q.User: class, m, main
+q.Value: class, m, main
+--- edges
+(none)

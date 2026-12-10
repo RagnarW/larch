@@ -1,0 +1,44 @@
+# Types in arrays, varargs, casts, instanceof, array creation and catch. A type in a field is a field edge, in a
+# declaration a signature edge, and in a method body a body edge. An array creation is not a creates edge.
+=== p/User.java
+package p;
+public class User {
+    Item[] items;
+    void take(Arg... args) { }
+    Res[] list() { return null; }
+    void run(Object o) {
+        Cast c = (Cast) o;
+        if (o instanceof Check) { }
+        Elem[] elems = new Elem[2];
+        try { } catch (Oops | Fail e) { }
+    }
+}
+=== p/Types.java
+package p;
+class Item { }
+class Arg { }
+class Res { }
+class Cast { }
+class Check { }
+class Elem { }
+class Oops extends RuntimeException { }
+class Fail extends RuntimeException { }
+--- types
+p.Arg: class, m, main
+p.Cast: class, m, main
+p.Check: class, m, main
+p.Elem: class, m, main
+p.Fail: class, m, main
+p.Item: class, m, main
+p.Oops: class, m, main
+p.Res: class, m, main
+p.User: class, m, main
+--- edges
+p.User -> p.Arg: signature
+p.User -> p.Cast: body
+p.User -> p.Check: body
+p.User -> p.Elem: body
+p.User -> p.Fail: body
+p.User -> p.Item: field
+p.User -> p.Oops: body
+p.User -> p.Res: signature

@@ -1,0 +1,22 @@
+# Test code resolves like main code. A type that is in main and in test code is the main one, also when the path of
+# the test file sorts first (module a before module m).
+=== m/src/main/java/p/Store.java
+package p;
+public class Store { }
+=== m/src/main/java/p/Dup.java
+package p;
+public class Dup { Store store; }
+=== a/src/test/java/p/Dup.java
+package p;
+public class Dup { }
+=== m/src/test/java/p/StoreTest.java
+package p;
+public class StoreTest { Store store; Dup dup; }
+--- types
+p.Dup: class, m, main
+p.Store: class, m, main
+p.StoreTest: class, m, test
+--- edges
+p.Dup -> p.Store: field
+p.StoreTest -> p.Dup: field
+p.StoreTest -> p.Store: field

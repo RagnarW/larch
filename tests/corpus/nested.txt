@@ -1,0 +1,37 @@
+# Nested and inner classes. A name of a nested type (Outer.Inner, or an import of it) gives an edge to the top-level
+# type. A nested type is part of its top-level type, so its edges belong to the top-level type.
+=== p/Outer.java
+package p;
+public class Outer {
+    public static class Nested { public static void call() { } }
+    public class Inner { Helper helper; }
+    Nested nested;
+}
+=== p/Helper.java
+package p;
+public class Helper { }
+=== q/User.java
+package q;
+import p.Outer;
+public class User {
+    Outer.Nested nested;
+    void f() { Outer.Nested.call(); }
+}
+=== q/Direct.java
+package q;
+import p.Outer.Inner;
+public class Direct { Inner inner; }
+=== q/Qualified.java
+package q;
+public class Qualified { p.Outer.Nested nested; }
+--- types
+p.Helper: class, m, main
+p.Outer: class, m, main
+q.Direct: class, m, main
+q.Qualified: class, m, main
+q.User: class, m, main
+--- edges
+p.Outer -> p.Helper: field
+q.Direct -> p.Outer: field
+q.Qualified -> p.Outer: field
+q.User -> p.Outer: field, body

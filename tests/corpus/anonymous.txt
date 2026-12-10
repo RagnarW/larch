@@ -1,0 +1,33 @@
+# Local and anonymous classes belong to the top-level type. Their edges are edges of the top-level type. An
+# anonymous class creates its supertype.
+# known: a field of a local or anonymous class is a field edge of the top-level type. The Java compiler sees a use
+# inside a method.
+=== p/Runner.java
+package p;
+public class Runner {
+    Task task() {
+        class Local { Helper helper; }
+        return new Task() {
+            Tool tool;
+            public void run() { new Local(); }
+        };
+    }
+}
+=== p/Task.java
+package p;
+public interface Task { void run(); }
+=== p/Helper.java
+package p;
+public class Helper { }
+=== p/Tool.java
+package p;
+public class Tool { }
+--- types
+p.Helper: class, m, main
+p.Runner: class, m, main
+p.Task: interface, m, main
+p.Tool: class, m, main
+--- edges
+p.Runner -> p.Helper: field
+p.Runner -> p.Task: signature, body, creates
+p.Runner -> p.Tool: field
