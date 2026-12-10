@@ -126,4 +126,15 @@ reference, with its name as written: `Thing`, `Outer.Inner` or `p.Thing`. The pa
 - Git through the `git` command. A library (for example `gix`) can come later, behind the same interface.
 - tree-sitter with the `tree-sitter-java` grammar.
 - `serde_json` for JSON. `clap` for the command line.
-- The cache folder: `LARCH_CACHE`, or `~/.cache/larch/<repo>/` when it is not set.
+- The cache folder: `LARCH_CACHE`, or `~/.cache/larch/` when it is not set. Entries are keyed by blob ID and the
+  analyser version, so one folder serves all repositories.
+
+### Known gaps
+
+The `tree-sitter-java` grammar (0.23.5, the latest release) cannot parse some Java 21 syntax. A file with it gives no
+types (the parse-error rule):
+
+- a record pattern with a qualified type: `x instanceof Shape.Circle(var r)`;
+- `final` in a type pattern: `case final Circle c ->`;
+- a binary literal with two underscores in a row: `0b0000__1000`;
+- `try (this)`.

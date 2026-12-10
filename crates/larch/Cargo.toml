@@ -1,0 +1,17 @@
+[package]
+name = "larch"
+description = "Shows the changes of a branch or a pull request stack as an architecture map with a timeline."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+larch-core.workspace = true
+larch-java.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true

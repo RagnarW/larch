@@ -1,0 +1,28 @@
+# Api.super.size() calls a default method of an interface, and Impl.this is the outer object. They name a type, but
+# they are not access through a type name, so they give no body edge. The same holds for a qualified name before
+# super: Api.Plain.super.size().
+=== p/Api.java
+package p;
+public interface Api {
+    default int size() { return 0; }
+    interface Plain { default int size() { return 0; } }
+}
+=== p/Impl.java
+package p;
+public class Impl implements Api {
+    int n;
+    public int size() { return Api.super.size(); }
+    class Inner { int get() { return Impl.this.n; } }
+}
+=== p/PlainImpl.java
+package p;
+public class PlainImpl implements Api.Plain {
+    public int size() { return Api.Plain.super.size(); }
+}
+--- types
+p.Api: interface, m, main
+p.Impl: class, m, main
+p.PlainImpl: class, m, main
+--- edges
+p.Impl -> p.Api: implements
+p.PlainImpl -> p.Api: implements

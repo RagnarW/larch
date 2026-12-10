@@ -6,7 +6,17 @@ removes, one step of the stack at a time.
 
 Larch runs locally. The first language is Java.
 
-Status: early. Nothing works yet.
+Status: early. `larch facts --repo DIR --at REV` prints the types and the class-to-class edges of one commit.
+The plan is in [docs/plan.md](docs/plan.md).
+
+## Build and test
+
+```sh
+cargo build --release
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
+```
 
 ## License
 

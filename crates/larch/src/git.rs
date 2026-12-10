@@ -1,0 +1,85 @@
+//! Read-only access to a git repository through the `git` command.
+
+use larch_core::{BlobSource, Error, SourceFile};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+pub struct Git {
+    repo: PathBuf,
+}
+
+impl Git {
+    pub fn new(repo: &Path) -> Self {
+        Self { repo: repo.to_path_buf() }
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new("git");
+        command.arg("-C").arg(&self.repo);
+        command
+    }
+
+    /// The full SHA of a commit, or `None` when `rev` is not a commit.
+    pub fn resolve(&self, rev: &str) -> Result<Option<String>, Error> {
+        let output =
+            self.command().args(["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")]).output()?;
+        Ok(output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string()))
+    }
+
+    /// All files of a commit.
+    pub fn files(&self, commit: &str) -> Result<Vec<SourceFile>, Error> {
+        let output = self.command().args(["ls-tree", "-r", "-z", "--full-tree", commit]).output()?;
+        if !output.status.success() {
+            return Err(format!("git ls-tree failed: {}", String::from_utf8_lossy(&output.stderr).trim()).into());
+        }
+        let mut files = Vec::new();
+        for entry in output.stdout.split(|&b| b == 0).filter(|e| !e.is_empty()) {
+            let entry = String::from_utf8_lossy(entry);
+            let Some((meta, path)) = entry.split_once('\t') else { continue };
+            let mut fields = meta.split(' ');
+            if let (Some(_mode), Some("blob"), Some(blob)) = (fields.next(), fields.next(), fields.next()) {
+                files.push(SourceFile { path: path.to_string(), blob: blob.to_string() });
+            }
+        }
+        Ok(files)
+    }
+}
+
+impl BlobSource for Git {
+    /// Reads the blobs through one `git cat-file --batch` process. A thread writes the IDs while this one reads the
+    /// content, so neither side waits on a full pipe.
+    fn read_blobs(&mut self, ids: &[&str]) -> Result<HashMap<String, Vec<u8>>, Error> {
+        let mut child = self
+            .command()
+            .args(["cat-file", "--batch"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()?;
+        let mut stdin = child.stdin.take().expect("stdin is piped");
+        let request: Vec<u8> = ids.iter().flat_map(|id| format!("{id}\n").into_bytes()).collect();
+        let writer = std::thread::spawn(move || stdin.write_all(&request));
+        let mut stdout = BufReader::new(child.stdout.take().expect("stdout is piped"));
+        let mut blobs = HashMap::with_capacity(ids.len());
+        let mut header = String::new();
+        for _ in ids {
+            header.clear();
+            if stdout.read_line(&mut header)? == 0 {
+                break;
+            }
+            // "<id> blob <size>", or "<id> missing"
+            let fields: Vec<&str> = header.split_whitespace().collect();
+            let [id, "blob", size] = fields[..] else { continue };
+            let mut content = vec![0; size.parse()?];
+            stdout.read_exact(&mut content)?;
+            let mut newline = [0; 1];
+            stdout.read_exact(&mut newline)?;
+            blobs.insert(id.to_string(), content);
+        }
+        writer.join().expect("the writer thread does not panic")?;
+        child.wait()?;
+        Ok(blobs)
+    }
+}
