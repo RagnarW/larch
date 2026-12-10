@@ -76,11 +76,10 @@ pub fn diff(a: &Snapshot, b: &Snapshot, renames: &BTreeMap<String, String>) -> V
             added.push(tb);
             continue;
         };
-        let (Some(sa), Some(sb)) = (a.shapes.get(fqn), b.shapes.get(fqn)) else { continue };
-        if sa.blob == sb.blob {
+        if ta.shape.blob == tb.shape.blob {
             continue;
         }
-        changes.extend(compare(ta, sa, tb, sb));
+        changes.extend(compare(ta, tb));
     }
 
     // The removed types by simple name, each list in FQN order.
@@ -136,7 +135,8 @@ pub fn diff(a: &Snapshot, b: &Snapshot, renames: &BTreeMap<String, String>) -> V
 }
 
 /// A signature change, a body change, or none (only comments or formatting changed).
-fn compare(ta: &Type, sa: &Shape, tb: &Type, sb: &Shape) -> Option<Change> {
+fn compare(ta: &Type, tb: &Type) -> Option<Change> {
+    let (sa, sb) = (&ta.shape, &tb.shape);
     let mut names = BTreeSet::new();
     let mut abstract_changed = false;
     for (key, ma) in &sa.members {
@@ -205,21 +205,21 @@ mod tests {
     fn snapshot(types: &[TestType]) -> Snapshot {
         let mut s = Snapshot::default();
         for (fqn, path, blob, members, body) in types {
-            let ty = Type {
-                fqn: fqn.to_string(),
-                kind: "class".into(),
-                path: path.to_string(),
-                module: "m".into(),
-                test: false,
-            };
-            s.types.insert(fqn.to_string(), ty);
             let members = members
                 .iter()
                 .map(|(key, fp)| {
                     (key.to_string(), Member { name: key.to_string(), fingerprint: fp.to_string(), is_abstract: false })
                 })
                 .collect();
-            s.shapes.insert(fqn.to_string(), Shape { blob: blob.to_string(), members, body: body.to_string() });
+            let ty = Type {
+                fqn: fqn.to_string(),
+                kind: "class".into(),
+                path: path.to_string(),
+                module: "m".into(),
+                test: false,
+                shape: Shape { blob: blob.to_string(), members, body: body.to_string() },
+            };
+            s.types.insert(fqn.to_string(), ty);
         }
         s
     }

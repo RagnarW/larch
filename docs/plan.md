@@ -33,8 +33,8 @@ It prints JSON to stdout, sorted, so two runs give the same text:
 - `types`: sorted by `fqn`. `kind` is `class`, `abstract class`, `interface`, `enum`, `record` or `annotation`.
 - `edges`: sorted by `source`, then `target`. `kinds` in this order: `extends`, `implements`, `field`,
   `signature`, `body`, `creates`.
-- `files`: each Java source file that was read, sorted by path. `error` is absent or null, or a short text when
-  the file does not parse. Other fields of a file are free: they belong to the analyser and are not compared.
+- `files`: each Java source file that was read, sorted by path. `error` is null, or a short text when the file
+  does not parse. The facts of a file stay in the cache; the output does not show them.
 - `types` and `edges` are the contract. The tests compare them, and the `error` of each file.
 
 ### Crates
@@ -61,9 +61,9 @@ version), and the resolution of names. The reason: resolution depends on the lan
 imports and packages over the whole tree. Another language can need a compiler library. The core sees only the
 result.
 
-For change events the analyser also gives, for each type, a shape: the blob of its file, the members that other
-types can see (each with a name and a fingerprint of its signature), and a fingerprint of its code. The core
-compares shapes; it does not know the language. See "Step 2".
+For change events the analyser also gives, for each type, a shape (a field of the type, not in the JSON): the
+blob of its file, the members that other types can see (each with a name and a fingerprint of its signature), and
+a fingerprint of its code. The core compares shapes; it does not know the language. See "Step 2".
 
 ### Java rules
 
@@ -175,12 +175,13 @@ The core (`larch_core::changes::diff`) finds them from the snapshots of two comm
   name, and the parameter types for a method or constructor. The name in events is the member name, or
   `<init>:Inner` for a constructor of `Inner`.
 - **A signature** is the modifier keywords as a set (no annotations), the type parameters, the type, the parameter
-  types (without names, modifiers or annotations), and the `throws` list in order. Types compare token by token.
-  `int f()[]` and `int a[]` are `int[]`.
+  types (without names, modifiers or annotations), and the `throws` list in order. Types compare token by token,
+  written compactly in keys: `Map<String, List<int[]>>`. `int f()[]` and `int a[]` are `int[]`.
 - **Abstract**: an `abstract` method, an interface method without a body that is not `static` or `default`, and an
   annotation element without a default value.
 - **The code fingerprint** covers the tokens of the type declaration without comments. Code written in another way
-  that is the same code gives the same fingerprint: annotations before keywords in modifiers, brackets after a name
+  that is the same code gives the same fingerprint: annotations before keywords in modifiers (also an annotation
+  after the type parameters of a method), brackets after a name
   moved to the type (only the brackets that all variables of a declaration share), no trailing comma in an enum or
   an initializer, no empty `;` member, no `;` after enum constants without members, and `X` for `X()` as an enum
   constant.

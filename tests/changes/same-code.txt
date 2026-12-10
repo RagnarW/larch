@@ -1,7 +1,8 @@
 # Code written in another way that is the same code gives no event: the order of annotations and modifier
-# keywords, a trailing comma in an enum or an initializer, an empty `;` member, X() for an enum constant, brackets
-# after a name (int a[] is int[] a), and the spaces in an annotation. Other differences are changes: brackets that
-# move from one variable to all (J), a block against an empty statement (R), and literals written another way (S, T).
+# keywords (also an annotation after the type parameters of a method, U), a trailing comma in an enum or an
+# initializer, an empty `;` member, X() for an enum constant, brackets after a name (int a[] is int[] a), and the
+# spaces in an annotation. Other differences are changes: brackets that move from one variable to all (J), a block
+# against an empty statement (R), and literals written another way (S, T).
 === before p/A.java
 package p;
 public class A { @Deprecated public void f() { } }
@@ -122,6 +123,12 @@ public class T { String s = "a\tb"; }
 === after p/T.java
 package p;
 public class T { String s = "a\u0009b"; }
+=== before p/U.java
+package p;
+public class U { @Deprecated public <T> T f() { return null; } }
+=== after p/U.java
+package p;
+public class U { public <T> @Deprecated T f() { return null; } }
 --- changes
 p.J: SIG b
 p.R: BODY

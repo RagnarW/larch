@@ -41,6 +41,9 @@ pub struct Type {
     pub path: String,
     pub module: String,
     pub test: bool,
+    /// What a change of the type is compared on. Not part of the JSON.
+    #[serde(skip)]
+    pub shape: Shape,
 }
 
 /// A file of a commit: its path and the ID of its content.
@@ -57,11 +60,8 @@ pub struct Snapshot {
     pub types: BTreeMap<String, Type>,
     /// Source FQN → target FQN → edge kinds (bits of [`kind`]).
     pub edges: BTreeMap<String, BTreeMap<String, u8>>,
-    /// The facts of each file that the analyser read, by path, as JSON. Each has an `error` field: null, or a short
-    /// text when the file does not parse. The other fields belong to the analyser.
-    pub files: BTreeMap<String, serde_json::Value>,
-    /// What a change of each type is compared on, by FQN.
-    pub shapes: BTreeMap<String, Shape>,
+    /// Each file that the analyser read, by path: `None`, or a short text when the file does not parse.
+    pub files: BTreeMap<String, Option<String>>,
 }
 
 /// Reads the content of files by blob ID.

@@ -10,11 +10,11 @@ mod shape;
 pub use extract::{Extractor, FileFacts, TypeFacts};
 pub use paths::{ROOT_MODULE, source_path};
 
-use larch_core::{Analyser, BlobSource, Cache, Error, Shape, Snapshot, SourceFile};
+use larch_core::{Analyser, BlobSource, Cache, Error, Snapshot, SourceFile};
 use std::collections::{BTreeMap, HashMap};
 
 /// Changes when the facts of a file change, so that old cache entries are not used.
-pub const VERSION: &str = "java-2";
+pub const VERSION: &str = "java-3";
 
 /// The Java analyser.
 #[derive(Default)]
@@ -26,26 +26,13 @@ impl Analyser for JavaAnalyser {
         let facts = facts_by_blob(&sources, blobs, cache)?;
         let by_path: BTreeMap<String, FileFacts> =
             sources.iter().map(|f| (f.path.clone(), facts[f.blob.as_str()].clone())).collect();
-        let (types, edges) = resolve::resolve(&by_path);
+        let (mut types, edges) = resolve::resolve(&by_path);
         let blobs: HashMap<&str, &str> = sources.iter().map(|f| (f.path.as_str(), f.blob.as_str())).collect();
-        let shapes = types
-            .values()
-            .filter_map(|t| {
-                let simple = t.fqn.rsplit('.').next().unwrap_or(&t.fqn);
-                let facts = by_path.get(&t.path)?.types.iter().find(|f| f.name == simple)?;
-                let shape = Shape {
-                    blob: blobs[t.path.as_str()].to_string(),
-                    members: facts.members.clone(),
-                    body: facts.body.clone(),
-                };
-                Some((t.fqn.clone(), shape))
-            })
-            .collect();
-        let files = by_path
-            .into_iter()
-            .map(|(path, f)| Ok((path, serde_json::to_value(f)?)))
-            .collect::<Result<_, serde_json::Error>>()?;
-        Ok(Snapshot { types, edges, files, shapes })
+        for t in types.values_mut() {
+            t.shape.blob = blobs[t.path.as_str()].to_string();
+        }
+        let files = by_path.into_iter().map(|(path, f)| (path, f.error)).collect();
+        Ok(Snapshot { types, edges, files })
     }
 }
 

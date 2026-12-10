@@ -193,7 +193,6 @@ fn param_type(param: Node, src: &[u8]) -> String {
 fn declared_type(decl: Node, holder: Node, src: &[u8]) -> String {
     let mut out = field_tokens(decl, "type", src);
     if let Some(dims) = holder.child_by_field_name("dimensions") {
-        out.push(' ');
         out.push_str(&tokens(dims, src));
     }
     out
@@ -208,10 +207,25 @@ fn field_tokens(node: Node, field: &str, src: &[u8]) -> String {
 }
 
 /// The tokens of a node, without comments, with one space between them.
+/// The tokens of a node, without comments, in a compact form: a space only between two words, after a comma, and
+/// around `&` and after `?` in bounds. `Map<String, List<int[]>>`, `? extends Number`.
 fn tokens(node: Node, src: &[u8]) -> String {
-    let mut out = Vec::new();
-    collect_tokens(node, src, &mut out);
-    out.join(" ")
+    let mut parts = Vec::new();
+    collect_tokens(node, src, &mut parts);
+    let is_word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$');
+    let mut out = String::new();
+    let mut prev: Option<&str> = None;
+    for part in &parts {
+        if let Some(p) = prev {
+            let words = is_word(p.chars().last()) && is_word(part.chars().next());
+            if words || p == "," || p == "&" || *part == "&" || (p == "?" && is_word(part.chars().next())) {
+                out.push(' ');
+            }
+        }
+        out.push_str(part);
+        prev = Some(part);
+    }
+    out
 }
 
 fn collect_tokens(node: Node, src: &[u8], out: &mut Vec<String>) {
@@ -244,16 +258,22 @@ fn emit(node: Node, src: &[u8], fp: &mut Fingerprint) {
     };
     match kind {
         // Annotations first, then the keywords, each in source order.
-        "modifiers" => {
-            children.iter().filter(|c| is_annotation(c.kind())).for_each(|c| emit(*c, src, fp));
-            children.iter().filter(|c| !is_annotation(c.kind())).for_each(|c| emit(*c, src, fp));
-        }
+        "modifiers" => emit_modifiers(node, &[], src, fp),
         // int f()[] is int[] f(), and int a[] as a parameter is int[] a.
         "method_declaration" | "annotation_type_element_declaration" | "formal_parameter" => {
             let ty = node.child_by_field_name("type").map(|t| t.id());
             let dims = node.child_by_field_name("dimensions");
+            // <T> @A void f(): an annotation after the type parameters goes with the annotations of the modifiers.
+            let late: Vec<&Node> = children.iter().filter(|c| is_annotation(c.kind())).collect();
+            if !children.iter().any(|c| c.kind() == "modifiers") {
+                late.iter().for_each(|a| emit(**a, src, fp));
+            }
             for child in &children {
-                if Some(child.id()) == dims.map(|d| d.id()) {
+                if Some(child.id()) == dims.map(|d| d.id()) || is_annotation(child.kind()) {
+                    continue;
+                }
+                if child.kind() == "modifiers" {
+                    emit_modifiers(*child, &late, src, fp);
                     continue;
                 }
                 emit(*child, src, fp);
@@ -300,6 +320,16 @@ fn emit(node: Node, src: &[u8], fp: &mut Fingerprint) {
         }
         _ => children.iter().for_each(|c| emit(*c, src, fp)),
     }
+}
+
+/// Modifiers: the annotations first, then `late` (annotations after the type parameters of a method), then the
+/// keywords, each in source order.
+fn emit_modifiers(node: Node, late: &[&Node], src: &[u8], fp: &mut Fingerprint) {
+    let mut cursor = node.walk();
+    let children: Vec<Node> = node.children(&mut cursor).collect();
+    children.iter().filter(|c| is_annotation(c.kind())).for_each(|c| emit(*c, src, fp));
+    late.iter().for_each(|a| emit(**a, src, fp));
+    children.iter().filter(|c| !is_annotation(c.kind())).for_each(|c| emit(*c, src, fp));
 }
 
 /// A declaration with a list of variables. The brackets that all variables share go to the type, as in
@@ -408,6 +438,10 @@ mod tests {
         assert_eq!(keys("enum E { X, Y; void f() {} }"), ["E#X X", "E#Y Y", "E#f() f"]);
         assert_eq!(keys("record R(int a, long b) {}"), ["R#<init>([int, long]) <init>:R", "R#a() a", "R#b() b"]);
         assert_eq!(keys("@interface N { int v() default 1; }"), ["N#v() v"]);
+        assert_eq!(
+            keys("class G { void f(java.util.Map<String,java.util.List<int[]>> a, Class<? extends Number> b) {} }"),
+            ["G#f(java.util.Map<String, java.util.List<int[]>>,Class<? extends Number>) f"]
+        );
     }
 
     #[test]
@@ -417,6 +451,8 @@ mod tests {
             "class A {\n  // c\n  int f() {\n    return 1; /* d */\n  }\n}"
         ));
         assert!(same_body("class A { @D public void f() {} }", "class A { public @D void f() {} }"));
+        assert!(same_body("class A { @D public <T> T f() {} }", "class A { public <T> @D T f() {} }"));
+        assert!(same_body("class A { @D <T> T f() {} }", "class A { <T> @D T f() {} }"));
         assert!(same_body("class A { int[] f() { return null; } }", "class A { int f()[] { return null; } }"));
         assert!(same_body("class A { int[] a, b; }", "class A { int a[], b[]; }"));
         assert!(same_body("class A { void f() { int[] a = {1}; } }", "class A { void f() { int a[] = {1,}; } }"));

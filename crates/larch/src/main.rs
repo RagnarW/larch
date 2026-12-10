@@ -67,7 +67,12 @@ struct FactsOut<'a> {
     commit: &'a str,
     types: Vec<&'a larch_core::Type>,
     edges: Vec<EdgeOut<'a>>,
-    files: &'a std::collections::BTreeMap<String, serde_json::Value>,
+    files: std::collections::BTreeMap<&'a str, FileOut<'a>>,
+}
+
+#[derive(Serialize)]
+struct FileOut<'a> {
+    error: Option<&'a str>,
 }
 
 /// The snapshot of one commit, with the cache in `LARCH_CACHE` or the user cache folder.
@@ -95,7 +100,12 @@ fn facts(repo: &std::path::Path, at: &str) -> Result<ExitCode, Error> {
             targets.iter().map(move |(target, bits)| EdgeOut { source, target, kinds: kind::names(*bits) })
         })
         .collect();
-    let out = FactsOut { commit: &commit, types: snapshot.types.values().collect(), edges, files: &snapshot.files };
+    let out = FactsOut {
+        commit: &commit,
+        types: snapshot.types.values().collect(),
+        edges,
+        files: snapshot.files.iter().map(|(p, e)| (p.as_str(), FileOut { error: e.as_deref() })).collect(),
+    };
     println!("{}", serde_json::to_string_pretty(&out)?);
     Ok(ExitCode::SUCCESS)
 }

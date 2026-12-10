@@ -2,8 +2,8 @@
 
 use crate::extract::{FileFacts, TypeFacts};
 use crate::paths::source_path;
-use larch_core::Type;
 use larch_core::kind::{BODY, CREATES};
+use larch_core::{Shape, Type};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Source FQN → target FQN → edge kinds.
@@ -33,6 +33,8 @@ pub fn resolve(files: &BTreeMap<String, FileFacts>) -> (BTreeMap<String, Type>, 
                     path: path.clone(),
                     module: module.clone(),
                     test,
+                    // The analyser adds the blob.
+                    shape: Shape { blob: String::new(), members: facts.members.clone(), body: facts.body.clone() },
                 };
                 types.insert(fqn.clone(), t);
                 owners.insert(fqn, Owner { file, facts, package: &file.package });
