@@ -1,7 +1,7 @@
 //! Read-only access to a git repository through the `git` command.
 
 use larch_core::{BlobSource, Error, SourceFile};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -44,6 +44,31 @@ impl Git {
             }
         }
         Ok(files)
+    }
+
+    /// The Java files that git sees as renamed between two commits (`git diff -M`): old path → new path.
+    pub fn renames(&self, from: &str, to: &str) -> Result<BTreeMap<String, String>, Error> {
+        let output = self
+            .command()
+            .args(["diff", "-M", "--name-status", "--diff-filter=R", "-z", from, to, "--", "*.java"])
+            .output()?;
+        if !output.status.success() {
+            return Err(format!("git diff failed: {}", String::from_utf8_lossy(&output.stderr).trim()).into());
+        }
+        // "R<score>" NUL old NUL new NUL, for each rename.
+        let fields: Vec<String> = output
+            .stdout
+            .split(|&b| b == 0)
+            .filter(|f| !f.is_empty())
+            .map(|f| String::from_utf8_lossy(f).into_owned())
+            .collect();
+        Ok(fields
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter(|[s, _, _]| s.starts_with('R'))
+            .map(|[_, old, new]| (old.clone(), new.clone()))
+            .collect())
     }
 }
 

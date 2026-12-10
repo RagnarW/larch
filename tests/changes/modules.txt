@@ -1,0 +1,22 @@
+# A type that keeps its name and its file content is the same type, also when the file moves to another module or
+# from main to test code: no event. With a change in the content, it is a normal change.
+=== before a/src/main/java/p/Same.java
+package p;
+public class Same { }
+=== after b/src/main/java/p/Same.java
+package p;
+public class Same { }
+=== before a/src/main/java/p/ToTest.java
+package p;
+public class ToTest { }
+=== after a/src/test/java/p/ToTest.java
+package p;
+public class ToTest { }
+=== before a/src/main/java/p/Edit.java
+package p;
+public class Edit { public int f() { return 1; } }
+=== after b/src/main/java/p/Edit.java
+package p;
+public class Edit { public int f() { return 2; } }
+--- changes
+p.Edit: BODY

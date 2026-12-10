@@ -6,7 +6,12 @@ removes, one step of the stack at a time.
 
 Larch runs locally. The first language is Java.
 
-Status: early. `larch facts --repo DIR --at REV` prints the types and the class-to-class edges of one commit.
+Status: early. Two commands work:
+
+- `larch facts --repo DIR --at REV` prints the types and the class-to-class edges of one commit.
+- `larch changes --repo DIR --from REV --to REV` prints the change events between two commits: each type added,
+  removed, moved, or changed in its signature or its code.
+
 The plan is in [docs/plan.md](docs/plan.md).
 
 ## Build and test

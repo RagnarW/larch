@@ -1,0 +1,88 @@
+# Changes to members that other types can see: parameter and return types, throws, removed members, fields,
+# constructors, package-private members, modifiers, and the members of a visible nested type. A member that is only
+# added gives SIG with no names.
+=== before p/A.java
+package p;
+public class A { public void f(int x) { } }
+=== after p/A.java
+package p;
+public class A { public void f(long x) { } }
+=== before p/B.java
+package p;
+public class B { public int f() { return 0; } }
+=== after p/B.java
+package p;
+public class B { public long f() { return 0; } }
+=== before p/C.java
+package p;
+public class C { public void f() { } }
+=== after p/C.java
+package p;
+public class C { public void f() throws Exception { } }
+=== before p/D.java
+package p;
+public class D { public void f() { } public void g() { } }
+=== after p/D.java
+package p;
+public class D { public void g() { } }
+=== before p/E.java
+package p;
+public class E { public void g() { } }
+=== after p/E.java
+package p;
+public class E { public void g() { } public void h() { } }
+=== before p/F.java
+package p;
+public class F { public int n; }
+=== after p/F.java
+package p;
+public class F { public long n; }
+=== before p/G.java
+package p;
+public class G { public G(int a) { } }
+=== after p/G.java
+package p;
+public class G { public G(long a) { } }
+=== before p/H.java
+package p;
+public class H { void f(int x) { } }
+=== after p/H.java
+package p;
+public class H { void f(long x) { } }
+=== before p/I.java
+package p;
+public class I { public void f() { } }
+=== after p/I.java
+package p;
+public class I { public static void f() { } }
+=== before p/J.java
+package p;
+public class J { public static class In { public int f() { return 1; } } }
+=== after p/J.java
+package p;
+public class J { public static class In { public long f() { return 1; } } }
+=== before p/K.java
+package p;
+public class K { public static class In { public In(int a) { } } }
+=== after p/K.java
+package p;
+public class K { public static class In { public In(long a) { } } }
+=== before p/L.java
+package p;
+public class L { public void f(int x) { } }
+=== after p/L.java
+package p;
+public class L { public void f(int x) { } public void f(long x) { } }
+--- changes
+p.A: SIG f
+p.B: SIG f
+p.C: SIG f
+p.D: SIG f
+p.E: SIG
+p.F: SIG n
+p.G: SIG <init>:G
+p.H: SIG f
+p.I: SIG f
+p.J: SIG f
+p.K: SIG <init>:In
+p.L: SIG

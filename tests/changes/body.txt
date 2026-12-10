@@ -1,0 +1,89 @@
+# Changes that other types cannot see are body changes: a method body, a private member added or changed, a renamed
+# parameter, an annotation on a method, and the members of a private nested type. Also the value of a public
+# constant, an annotation on a public field, a static initializer, the arguments of an enum constant, and a compact
+# record constructor.
+=== before p/A.java
+package p;
+public class A { private int f() { return 1; } }
+=== after p/A.java
+package p;
+public class A { private int f() { return 2; } }
+=== before p/B.java
+package p;
+public class B { public void g() { } }
+=== after p/B.java
+package p;
+public class B { public void g() { } private void h() { } }
+=== before p/C.java
+package p;
+public class C { public void f(int a) { } }
+=== after p/C.java
+package p;
+public class C { public void f(int b) { } }
+=== before p/D.java
+package p;
+public class D { public void f() { } }
+=== after p/D.java
+package p;
+public class D { @Deprecated public void f() { } }
+=== before p/E.java
+package p;
+public class E { private int n; }
+=== after p/E.java
+package p;
+public class E { private long n; }
+=== before p/F.java
+package p;
+public class F { private static class In { public int f() { return 1; } } }
+=== after p/F.java
+package p;
+public class F { private static class In { public long f() { return 1; } } }
+=== before p/G.java
+package p;
+public class G { public static class In { public int f() { return 1; } } }
+=== after p/G.java
+package p;
+public class G { public static class In { public int f() { return 2; } } }
+=== before p/H.java
+package p;
+public class H { public static final int N = 1; }
+=== after p/H.java
+package p;
+public class H { public static final int N = 2; }
+=== before p/I.java
+package p;
+public class I { public int n; }
+=== after p/I.java
+package p;
+public class I { @Deprecated public int n; }
+=== before p/J.java
+package p;
+public class J { static int n; static { n = 1; } }
+=== after p/J.java
+package p;
+public class J { static int n; static { n = 2; } }
+=== before p/K.java
+package p;
+public enum K { X(1); K(int v) { } }
+=== after p/K.java
+package p;
+public enum K { X(2); K(int v) { } }
+=== before p/L.java
+package p;
+public record L(int a) { }
+=== after p/L.java
+package p;
+public record L(int a) { public L { if (a < 0) throw new IllegalArgumentException(); } }
+--- changes
+p.A: BODY
+p.B: BODY
+p.C: BODY
+p.D: BODY
+p.E: BODY
+p.F: BODY
+p.G: BODY
+p.H: BODY
+p.I: BODY
+p.J: BODY
+p.K: BODY
+p.L: BODY

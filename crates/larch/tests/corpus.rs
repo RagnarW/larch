@@ -2,9 +2,12 @@
 //! `larch facts` on it, and the result compared with the expected types, edges and files that must not parse.
 //! Black-box: it runs only git and the binary.
 
+mod common;
+
+use common::{case_path, cases, git, write};
 use serde_json::Value;
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 const KINDS: [&str; 6] = ["extends", "implements", "field", "signature", "body", "creates"];
@@ -15,15 +18,6 @@ struct Case {
     types: Option<BTreeSet<String>>,
     errors: BTreeSet<String>,
     edges: BTreeSet<String>,
-}
-
-/// A path without a `src/` folder goes in module `m` as main code.
-fn case_path(path: &str) -> String {
-    if path.starts_with("src/") || path.contains("/src/") {
-        path.to_string()
-    } else {
-        format!("m/src/main/java/{path}")
-    }
 }
 
 fn parse_case(text: &str) -> Case {
@@ -54,27 +48,6 @@ fn parse_case(text: &str) -> Case {
     case
 }
 
-fn git(dir: &Path, args: &[&str]) {
-    let status = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_AUTHOR_NAME", "Test")
-        .env("GIT_AUTHOR_EMAIL", "test@example.com")
-        .env("GIT_COMMITTER_NAME", "Test")
-        .env("GIT_COMMITTER_EMAIL", "test@example.com")
-        .env("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z")
-        .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
-        .status()
-        .expect("git runs");
-    assert!(status.success(), "git {args:?} in {}", dir.display());
-}
-
 /// The lines only in `expected` and the lines only in `actual`, or `None` when they are the same.
 fn compare(what: &str, expected: &BTreeSet<String>, actual: &BTreeSet<String>) -> Option<String> {
     let missing: Vec<&String> = expected.difference(actual).collect();
@@ -86,9 +59,7 @@ fn run_case(name: &str, case: &Case, root: &Path) -> Result<(), String> {
     let Some(types) = &case.types else { return Err("the case has no --- types section".into()) };
     let dir = root.join(name);
     for (path, text) in &case.files {
-        let file = dir.join(path);
-        std::fs::create_dir_all(file.parent().expect("a file has a folder")).expect("the folder is made");
-        std::fs::write(&file, text).expect("the file is written");
+        write(&dir, path, text);
     }
     git(&dir, &["init", "-q"]);
     git(&dir, &["add", "."]);
@@ -145,14 +116,7 @@ fn run_case(name: &str, case: &Case, root: &Path) -> Result<(), String> {
 
 #[test]
 fn corpus() {
-    let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/corpus");
-    let mut names: Vec<String> = std::fs::read_dir(&corpus)
-        .expect("the corpus folder exists")
-        .filter_map(|e| e.ok()?.file_name().into_string().ok())
-        .filter(|n| n.ends_with(".txt"))
-        .collect();
-    names.sort();
-    assert!(!names.is_empty(), "the corpus has cases");
+    let (corpus, names) = cases("tests/corpus");
     let root = tempfile::tempdir().expect("a temporary folder");
     let failures: Vec<String> = names
         .iter()

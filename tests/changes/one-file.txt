@@ -1,0 +1,11 @@
+# A file with two top-level types, where only one changes: only that type has an event.
+=== before p/Pair.java
+package p;
+public class Pair { public int a() { return 1; } }
+class Helper { int b() { return 1; } }
+=== after p/Pair.java
+package p;
+public class Pair { public int a() { return 1; } }
+class Helper { int b() { return 2; } }
+--- changes
+p.Helper: BODY

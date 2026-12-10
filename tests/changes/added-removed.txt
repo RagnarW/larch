@@ -1,0 +1,21 @@
+# A type only in the second commit is added, a type only in the first is removed. The files differ too much for
+# git to see a rename, and the simple names differ.
+=== before p/Old.java
+package p;
+public class Old {
+    public int first() { return 1; }
+    public int second() { return 2; }
+}
+=== after p/Fresh.java
+package p;
+import java.util.List;
+public final class Fresh implements Runnable {
+    private final List<String> names = List.of("a", "b", "c");
+    @Override public void run() { names.forEach(System.out::println); }
+}
+=== both p/Keep.java
+package p;
+public class Keep { }
+--- changes
+p.Fresh: ADDED
+p.Old: REMOVED

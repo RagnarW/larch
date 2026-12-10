@@ -1,0 +1,129 @@
+# Code written in another way that is the same code gives no event: the order of annotations and modifier
+# keywords, a trailing comma in an enum or an initializer, an empty `;` member, X() for an enum constant, brackets
+# after a name (int a[] is int[] a), and the spaces in an annotation. Other differences are changes: brackets that
+# move from one variable to all (J), a block against an empty statement (R), and literals written another way (S, T).
+=== before p/A.java
+package p;
+public class A { @Deprecated public void f() { } }
+=== after p/A.java
+package p;
+public class A { public @Deprecated void f() { } }
+=== before p/B.java
+package p;
+public enum B { X, Y }
+=== after p/B.java
+package p;
+public enum B { X, Y, }
+=== before p/C.java
+package p;
+public enum C { X, Y }
+=== after p/C.java
+package p;
+public enum C { X, Y; }
+=== before p/D.java
+package p;
+public enum D { X, Y }
+=== after p/D.java
+package p;
+public enum D { X(), Y }
+=== before p/E.java
+package p;
+public class E { int[] a = {1, 2}; }
+=== after p/E.java
+package p;
+public class E { int[] a = {1, 2,}; }
+=== before p/F.java
+package p;
+public class F { void f() { } }
+=== after p/F.java
+package p;
+public class F { void f() { }; }
+=== before p/G.java
+package p;
+public class G { public int[] a; }
+=== after p/G.java
+package p;
+public class G { public int a[]; }
+=== before p/H.java
+package p;
+public class H { void f() { int[] a = null; } }
+=== after p/H.java
+package p;
+public class H { void f() { int a[] = null; } }
+=== before p/I.java
+package p;
+public class I { public int[] a, b; }
+=== after p/I.java
+package p;
+public class I { public int a[], b[]; }
+=== before p/J.java
+package p;
+public class J { public int a[], b; }
+=== after p/J.java
+package p;
+public class J { public int[] a, b; }
+=== before p/K.java
+package p;
+public class K { public void f(int[] a) { } }
+=== after p/K.java
+package p;
+public class K { public void f(int a[]) { } }
+=== before p/L.java
+package p;
+public class L { @SuppressWarnings({"a", "b"}) void f() { } }
+=== after p/L.java
+package p;
+public class L { @SuppressWarnings({"a", "b",}) void f() { } }
+=== before p/M.java
+package p;
+public enum M { X; void f() { } }
+=== after p/M.java
+package p;
+public enum M { X;; void f() { } }
+=== before p/N.java
+package p;
+public class N { void f() { final @Deprecated int x = 1; } }
+=== after p/N.java
+package p;
+public class N { void f() { @Deprecated final int x = 1; } }
+=== before p/O.java
+package p;
+public class O { }
+=== after p/O.java
+package p;
+public class O { ; }
+=== before p/P.java
+package p;
+public class P { void f() { Object o = new Object() { }; } }
+=== after p/P.java
+package p;
+public class P { void f() { Object o = new Object() { ; }; } }
+=== before p/Q.java
+package p;
+public class Q { @SuppressWarnings(value = "a") void f() { } }
+=== after p/Q.java
+package p;
+public class Q { @SuppressWarnings(value="a") void f() { } }
+=== before p/R.java
+package p;
+public class R { void f() { for (int i = 0; i < 1; i++) { } } }
+=== after p/R.java
+package p;
+public class R { void f() { for (int i = 0; i < 1; i++) ; } }
+=== before p/S.java
+package p;
+public class S { void f() { int x = 0x1F; } }
+=== after p/S.java
+package p;
+public class S { void f() { int x = 0x1f; } }
+=== before p/T.java
+package p;
+public class T { String s = "a\tb"; }
+=== after p/T.java
+package p;
+public class T { String s = "a\u0009b"; }
+--- changes
+p.J: SIG b
+p.R: BODY
+p.S: BODY
+p.T: BODY

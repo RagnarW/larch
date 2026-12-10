@@ -2,7 +2,7 @@ mod cache;
 mod git;
 
 use clap::{Parser, Subcommand};
-use larch_core::{Analyser, Cache, Error, NoCache, Snapshot, kind};
+use larch_core::{Analyser, Cache, ChangeKind, Error, NoCache, Snapshot, kind};
 use larch_java::JavaAnalyser;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -27,11 +27,24 @@ enum Command {
         #[arg(long, default_value = "HEAD")]
         at: String,
     },
+    /// Print the change events between two commits, as JSON.
+    Changes {
+        /// The git repository.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// The commit before.
+        #[arg(long)]
+        from: String,
+        /// The commit after.
+        #[arg(long)]
+        to: String,
+    },
 }
 
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Command::Facts { repo, at } => facts(&repo, &at),
+        Command::Changes { repo, from, to } => changes(&repo, &from, &to),
     };
     match result {
         Ok(code) => code,
@@ -57,19 +70,24 @@ struct FactsOut<'a> {
     files: &'a std::collections::BTreeMap<String, serde_json::Value>,
 }
 
+/// The snapshot of one commit, with the cache in `LARCH_CACHE` or the user cache folder.
+fn snapshot(git: &mut git::Git, commit: &str) -> Result<Snapshot, Error> {
+    let files = git.files(commit)?;
+    let dir_cache = cache::DirCache::from_env();
+    let cache: &dyn Cache = match &dir_cache {
+        Some(c) => c,
+        None => &NoCache,
+    };
+    JavaAnalyser.analyse(&files, git, cache)
+}
+
 fn facts(repo: &std::path::Path, at: &str) -> Result<ExitCode, Error> {
     let mut git = git::Git::new(repo);
     let Some(commit) = git.resolve(at)? else {
         eprintln!("larch facts: {at} is not a commit in {}", repo.display());
         return Ok(ExitCode::FAILURE);
     };
-    let files = git.files(&commit)?;
-    let dir_cache = cache::DirCache::from_env();
-    let cache: &dyn Cache = match &dir_cache {
-        Some(c) => c,
-        None => &NoCache,
-    };
-    let snapshot: Snapshot = JavaAnalyser.analyse(&files, &mut git, cache)?;
+    let snapshot = snapshot(&mut git, &commit)?;
     let edges = snapshot
         .edges
         .iter()
@@ -78,6 +96,46 @@ fn facts(repo: &std::path::Path, at: &str) -> Result<ExitCode, Error> {
         })
         .collect();
     let out = FactsOut { commit: &commit, types: snapshot.types.values().collect(), edges, files: &snapshot.files };
+    println!("{}", serde_json::to_string_pretty(&out)?);
+    Ok(ExitCode::SUCCESS)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangeOut<'a> {
+    fqn: &'a str,
+    kind: ChangeKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    moved_from: Option<&'a str>,
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    members: &'a [String],
+}
+
+#[derive(Serialize)]
+struct ChangesOut<'a> {
+    from: &'a str,
+    to: &'a str,
+    changes: Vec<ChangeOut<'a>>,
+}
+
+fn changes(repo: &std::path::Path, from: &str, to: &str) -> Result<ExitCode, Error> {
+    let mut git = git::Git::new(repo);
+    let (Some(from_commit), Some(to_commit)) = (git.resolve(from)?, git.resolve(to)?) else {
+        let bad = if git.resolve(from)?.is_none() { from } else { to };
+        eprintln!("larch changes: {bad} is not a commit in {}", repo.display());
+        return Ok(ExitCode::FAILURE);
+    };
+    let a = snapshot(&mut git, &from_commit)?;
+    let b = snapshot(&mut git, &to_commit)?;
+    let changes = larch_core::changes::diff(&a, &b, &git.renames(&from_commit, &to_commit)?);
+    let out = ChangesOut {
+        from: &from_commit,
+        to: &to_commit,
+        changes: changes
+            .iter()
+            .map(|c| ChangeOut { fqn: &c.fqn, kind: c.kind, moved_from: c.moved_from.as_deref(), members: &c.members })
+            .collect(),
+    };
     println!("{}", serde_json::to_string_pretty(&out)?);
     Ok(ExitCode::SUCCESS)
 }

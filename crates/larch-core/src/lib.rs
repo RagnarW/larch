@@ -1,7 +1,11 @@
-//! The model of Larch that does not depend on the language: types, edges and edge kinds.
+//! The model of Larch that does not depend on the language: types, edges, edge kinds and change events.
 //!
 //! This crate does no I/O. Git access and the cache come in through [`BlobSource`] and [`Cache`], so the same code
 //! can run natively and as WebAssembly.
+
+pub mod changes;
+
+pub use changes::{Change, ChangeKind, Member, Shape};
 
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
@@ -56,6 +60,8 @@ pub struct Snapshot {
     /// The facts of each file that the analyser read, by path, as JSON. Each has an `error` field: null, or a short
     /// text when the file does not parse. The other fields belong to the analyser.
     pub files: BTreeMap<String, serde_json::Value>,
+    /// What a change of each type is compared on, by FQN.
+    pub shapes: BTreeMap<String, Shape>,
 }
 
 /// Reads the content of files by blob ID.

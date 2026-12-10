@@ -1,0 +1,73 @@
+# Changes to the type header and to nested types are body changes, also when other types can see them: the
+# supertype, the interfaces, the type parameters, the visibility, final, an annotation, and a public nested type
+# added or removed. Only a change of kind gives SIG (kinds.txt). An added member in a nested type gives SIG.
+=== both p/X.java
+package p;
+public class X { }
+=== both p/Y.java
+package p;
+public class Y { }
+=== before p/A.java
+package p;
+public class A extends X { }
+=== after p/A.java
+package p;
+public class A extends Y { }
+=== before p/B.java
+package p;
+public class B implements Cloneable { }
+=== after p/B.java
+package p;
+public class B { }
+=== before p/C.java
+package p;
+public class C<T> { }
+=== after p/C.java
+package p;
+public class C<T extends Number> { }
+=== before p/D.java
+package p;
+public class D { }
+=== after p/D.java
+package p;
+class D { }
+=== before p/E.java
+package p;
+public class E { }
+=== after p/E.java
+package p;
+public final class E { }
+=== before p/F.java
+package p;
+public class F { }
+=== after p/F.java
+package p;
+@Deprecated public class F { }
+=== before p/G.java
+package p;
+public class G { }
+=== after p/G.java
+package p;
+public class G { public static class In { } }
+=== before p/H.java
+package p;
+public class H { public static class In { } }
+=== after p/H.java
+package p;
+public class H { }
+=== before p/I.java
+package p;
+public class I { }
+=== after p/I.java
+package p;
+public class I { public static class In { public void f() { } } }
+--- changes
+p.A: BODY
+p.B: BODY
+p.C: BODY
+p.D: BODY
+p.E: BODY
+p.F: BODY
+p.G: BODY
+p.H: BODY
+p.I: SIG

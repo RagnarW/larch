@@ -1,5 +1,7 @@
 //! The facts of one Java file, from its syntax only.
 
+use crate::shape;
+use larch_core::Member;
 use larch_core::kind::{BODY, EXTENDS, FIELD, IMPLEMENTS, SIGNATURE};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,9 +35,13 @@ pub struct TypeFacts {
     pub creates: BTreeSet<String>,
     /// The names of the nested types and type parameters declared anywhere in the type.
     pub local_names: BTreeSet<String>,
+    /// The members that other types can see, by key (see [`shape::members`]).
+    pub members: BTreeMap<String, Member>,
+    /// A fingerprint of the code (see [`shape::body`]).
+    pub body: String,
 }
 
-const TYPE_DECLARATIONS: [&str; 5] = [
+pub(crate) const TYPE_DECLARATIONS: [&str; 5] = [
     "class_declaration",
     "interface_declaration",
     "enum_declaration",
@@ -134,6 +140,8 @@ fn type_facts(decl: Node, src: &[u8]) -> TypeFacts {
     let mut facts = TypeFacts {
         name: decl.child_by_field_name("name").map(|n| text(n, src)).unwrap_or_default(),
         kind: type_kind(decl),
+        members: shape::members(decl, src),
+        body: shape::body(decl, src),
         ..TypeFacts::default()
     };
     for node in descendants(decl) {
@@ -390,7 +398,7 @@ fn is_extra(kind: &str) -> bool {
     matches!(kind, "line_comment" | "block_comment" | "annotation" | "marker_annotation")
 }
 
-fn text(node: Node, src: &[u8]) -> String {
+pub(crate) fn text(node: Node, src: &[u8]) -> String {
     node.utf8_text(src).unwrap_or_default().to_string()
 }
 
@@ -398,7 +406,7 @@ fn first_named(node: Node) -> Option<Node> {
     named_children(node).into_iter().find(|n| !is_extra(n.kind()))
 }
 
-fn named_children(node: Node) -> Vec<Node> {
+pub(crate) fn named_children(node: Node) -> Vec<Node> {
     let mut cursor = node.walk();
     node.named_children(&mut cursor).collect()
 }

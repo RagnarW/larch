@@ -1,0 +1,65 @@
+# How the code is compared. A signature compares its types token by token (white space does not count), the
+# modifier keywords as a set, and the throws list in order. The body compares the code token by token: the modifier
+# keywords in order, the parameter modifiers, and each declaration as written.
+=== before p/A.java
+package p;
+public class A { public void f(java.util.Map<String,Integer> m) { } }
+=== after p/A.java
+package p;
+public class A { public void f(java.util.Map<String, Integer> m) { } }
+=== before p/B.java
+package p;
+public class B { public int[] f() { return null; } }
+=== after p/B.java
+package p;
+public class B { public int f()[] { return null; } }
+=== before p/C.java
+package p;
+public class C { static public void f() { } }
+=== after p/C.java
+package p;
+public class C { public static void f() { } }
+=== before p/D.java
+package p;
+public class D { public void f() throws java.io.IOException, InterruptedException { } }
+=== after p/D.java
+package p;
+public class D { public void f() throws InterruptedException, java.io.IOException { } }
+=== before p/E.java
+package p;
+public interface E { void f(); }
+=== after p/E.java
+package p;
+public interface E { public void f(); }
+=== before p/F.java
+package p;
+public class F { public void f(java.util.List<String> a) { } }
+=== after p/F.java
+package p;
+public class F { public void f(java.util.List<java.lang.String> a) { } }
+=== before p/G.java
+package p;
+public class G { public void f(final int a) { } }
+=== after p/G.java
+package p;
+public class G { public void f(int a) { } }
+=== before p/H.java
+package p;
+public class H { public int a, b; }
+=== after p/H.java
+package p;
+public class H { public int a; public int b; }
+=== before p/I.java
+package p;
+public class I { public void f() { int x = (1 + 2); } }
+=== after p/I.java
+package p;
+public class I { public void f() { int x = 1 + 2; } }
+--- changes
+p.C: BODY
+p.D: SIG f
+p.E: SIG f
+p.F: SIG f
+p.G: BODY
+p.H: BODY
+p.I: BODY

@@ -1,0 +1,26 @@
+# Only comments, Javadoc, white space and the imports change: no event.
+=== before p/Thing.java
+package p;
+import java.util.List;
+/** Old doc. */
+public class Thing {
+    // old comment
+    public int size(List<String> items) { return items.size(); }
+}
+=== after p/Thing.java
+package p;
+
+import java.util.List;
+import java.util.Map;
+
+/**
+ * New doc.
+ */
+public class Thing {
+    /* new comment */
+    public int size(List<String>   items) {
+        return items.size();
+    }
+}
+--- changes
+(none)

@@ -1,0 +1,89 @@
+# Moves. git's rename detection pairs a file with a new path, also when the type in it has a new name. Without a git
+# rename, one removed and one added type with the same simple name pair up; with two added types of that name,
+# nothing pairs. A moved type gives only the move, also when its content changed. A renamed file with two types
+# moves both.
+=== before p/Mover.java
+package p;
+public class Mover {
+    public int first() { return 1; }
+    public int second() { return 2; }
+    public int third() { return 3; }
+}
+=== after q/Mover.java
+package q;
+public class Mover {
+    public int first() { return 1; }
+    public int second() { return 2; }
+    public int third() { return 3; }
+}
+=== before p/Alpha.java
+package p;
+public class Alpha {
+    public String one() { return "one"; }
+    public String two() { return "two"; }
+    public String three() { return "three"; }
+    public String four() { return "four"; }
+}
+=== after p/Beta.java
+package p;
+public class Beta {
+    public String one() { return "one"; }
+    public String two() { return "two"; }
+    public String three() { return "three"; }
+    public String four() { return "four"; }
+}
+=== before p/Solo.java
+package p;
+public class Solo { }
+=== after r/Solo.java
+package r;
+import java.util.Map;
+import java.util.TreeMap;
+public final class Solo {
+    private final Map<String, Integer> counts = new TreeMap<>();
+    public void count(String word) { counts.merge(word, 1, Integer::sum); }
+    public Map<String, Integer> counts() { return counts; }
+}
+=== before p/Twin.java
+package p;
+public class Twin { }
+=== after q/Twin.java
+package q;
+import java.util.ArrayList;
+import java.util.List;
+public final class Twin {
+    private final List<Long> values = new ArrayList<>();
+    public void add(long value) { values.add(value); }
+}
+=== after r/Twin.java
+package r;
+import java.util.concurrent.atomic.AtomicBoolean;
+public final class Twin {
+    private final AtomicBoolean open = new AtomicBoolean(true);
+    public boolean close() { return open.getAndSet(false); }
+}
+=== before p/Two.java
+package p;
+public class Two {
+    public int first() { return 1; }
+    public int second() { return 2; }
+    public int third() { return 3; }
+}
+class Extra { int x() { return 1; } }
+=== after s/Two.java
+package s;
+public class Two {
+    public int first() { return 1; }
+    public int second() { return 2; }
+    public int third() { return 3; }
+}
+class Extra { int x() { return 1; } }
+--- changes
+p.Beta: MOVED from p.Alpha
+q.Mover: MOVED from p.Mover
+q.Twin: ADDED
+r.Solo: MOVED from p.Solo
+r.Twin: ADDED
+p.Twin: REMOVED
+s.Extra: MOVED from p.Extra
+s.Two: MOVED from p.Two

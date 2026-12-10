@@ -4,10 +4,9 @@ Larch shows the changes of a branch or a stack of pull requests as an architectu
 
 ## Steps
 
-1. **`larch facts`**: the types and the class-to-class edges of one commit of a Java repository. This document
-   describes this step.
-2. `larch index`: positions, change events and selections of a stack. A change corpus (a file before and after a
-   change, with the expected events) comes first.
+1. **`larch facts`**: the types and the class-to-class edges of one commit of a Java repository. Done.
+2. **`larch changes`**, then `larch index`: the change events between two commits, then the positions, change
+   events and selections of a stack. `larch changes` is done; `larch index` is next.
 3. `larch serve` with a static timeline, and the UI.
 4. Live mode, flows, proposals, the plugin.
 5. The incremental model: a graph that updates in place, and delta events to the UI.
@@ -42,7 +41,7 @@ It prints JSON to stdout, sorted, so two runs give the same text:
 
 | Crate | Role | I/O |
 |---|---|---|
-| `larch-core` | The model that does not depend on the language: types, edges, edge kinds. Later: the timeline and the change events. | none |
+| `larch-core` | The model that does not depend on the language: types, edges, edge kinds, change events. Later: the timeline. | none |
 | `larch-java` | The Java analyser: tree-sitter-java, the facts of each file, the resolution to edges. | none |
 | `larch` | The CLI: git, the cache, the commands. | yes |
 
@@ -62,8 +61,9 @@ version), and the resolution of names. The reason: resolution depends on the lan
 imports and packages over the whole tree. Another language can need a compiler library. The core sees only the
 result.
 
-Step 2 adds what change events need from the analyser: for each type, the members that others can see and a
-fingerprint of the body. The change corpus decides what counts as a change.
+For change events the analyser also gives, for each type, a shape: the blob of its file, the members that other
+types can see (each with a name and a fingerprint of its signature), and a fingerprint of its code. The core
+compares shapes; it does not know the language. See "Step 2".
 
 ### Java rules
 
@@ -135,3 +135,60 @@ The `tree-sitter-java` release (0.23.5, the latest) cannot parse some Java 21 sy
 qualified type, `final` in a type pattern, several underscores in a number literal, and `try (this)`. A file with
 such syntax would give no types. Larch therefore uses a patched copy of the grammar in `vendor/tree-sitter-java/`
 (MIT license). Its README lists the changes and how to regenerate the parser. The fixes can go upstream later.
+
+## Step 2: `larch changes`
+
+```
+larch changes --repo DIR --from REV --to REV
+```
+
+It prints the change events between two commits as JSON, sorted by kind, then FQN:
+
+```json
+{
+  "from": "<full SHA>",
+  "to": "<full SHA>",
+  "changes": [{ "fqn": "p.Thing", "kind": "SIG", "members": ["run"] }, { "fqn": "q.New", "kind": "MOVED", "movedFrom": "p.Old" }]
+}
+```
+
+### Change events
+
+The core (`larch_core::changes::diff`) finds them from the snapshots of two commits and the renames that git sees
+(`git diff -M`):
+
+- A type in both commits with the same file blob: no event.
+- A type in both commits with another blob: `SIG` when a member was changed, removed or added, when an abstract
+  member was changed, or when the kind of the type changed. `members` lists the changed and removed members by
+  name. Otherwise `BODY` when the code fingerprint changed. Otherwise no event: only comments or formatting
+  changed.
+- A type only in the second commit is moved when git renamed its file from the file of a removed type (a type with
+  the same simple name first). Otherwise it is moved when it is the only added type with its simple name and one
+  removed type has that name. Otherwise it is added.
+- A removed type that no move took is removed.
+
+### Java change rules
+
+- **Members** are those of the type and its nested types (not local or anonymous types), without private members
+  and without the members of a private nested type: methods, constructors, fields, annotation elements, enum
+  constants, and record components with the canonical constructor. The key holds the owner (`Outer.Inner`), the
+  name, and the parameter types for a method or constructor. The name in events is the member name, or
+  `<init>:Inner` for a constructor of `Inner`.
+- **A signature** is the modifier keywords as a set (no annotations), the type parameters, the type, the parameter
+  types (without names, modifiers or annotations), and the `throws` list in order. Types compare token by token.
+  `int f()[]` and `int a[]` are `int[]`.
+- **Abstract**: an `abstract` method, an interface method without a body that is not `static` or `default`, and an
+  annotation element without a default value.
+- **The code fingerprint** covers the tokens of the type declaration without comments. Code written in another way
+  that is the same code gives the same fingerprint: annotations before keywords in modifiers, brackets after a name
+  moved to the type (only the brackets that all variables of a declaration share), no trailing comma in an enum or
+  an initializer, no empty `;` member, no `;` after enum constants without members, and `X` for `X()` as an enum
+  constant.
+- The type header (supertype, interfaces, type parameters, modifiers, annotations) is code: a change to it is `BODY`,
+  unless the kind changes. `SIG` may fit better for a change that other types can see. That is a later decision.
+
+### Tests
+
+- **The change corpus** (`tests/changes/`): one case for each kind of change, with the files before and after and
+  the expected events. The format is in its README. `cargo test` runs it against the binary.
+- **Large repositories:** `changes` on many commit pairs of a large Java repository finds what small cases miss.
