@@ -1,0 +1,59 @@
+diff --git a/grammar.js b/grammar.js
+index a97fd9f..591c280 100644
+--- a/grammar.js
++++ b/grammar.js
+@@ -9,9 +9,9 @@
+ /// <reference types="tree-sitter-cli/dsl" />
+ // @ts-check
+ 
+-const DIGITS = token(choice('0', seq(/[1-9]/, optional(seq(optional('_'), sep1(/[0-9]+/, /_+/))))));
+-const DECIMAL_DIGITS = token(sep1(/[0-9]+/, '_'));
+-const HEX_DIGITS = token(sep1(/[A-Fa-f0-9]+/, '_'));
++const DIGITS = token(choice('0', seq(/[1-9]/, optional(seq(optional(/_+/), sep1(/[0-9]+/, /_+/))))));
++const DECIMAL_DIGITS = token(sep1(/[0-9]+/, /_+/));
++const HEX_DIGITS = token(sep1(/[A-Fa-f0-9]+/, /_+/));
+ 
+ /* eslint-disable no-multi-spaces */
+ 
+@@ -127,14 +127,14 @@ module.exports = grammar({
+     )),
+ 
+     octal_integer_literal: _ => token(seq(
+-      choice('0o', '0O', '0'),
+-      sep1(/[0-7]+/, '_'),
++      choice('0o', '0O', seq('0', optional(/_+/))),
++      sep1(/[0-7]+/, /_+/),
+       optional(choice('l', 'L')),
+     )),
+ 
+     binary_integer_literal: _ => token(seq(
+       choice('0b', '0B'),
+-      sep1(/[01]+/, '_'),
++      sep1(/[01]+/, /_+/),
+       optional(choice('l', 'L')),
+     )),
+ 
+@@ -520,12 +520,13 @@ module.exports = grammar({
+       $.type_pattern,
+       $.record_pattern,
+     ),
+-    type_pattern: $ => seq($._unannotated_type, choice($.identifier, $._reserved_identifier)),
+-    record_pattern: $ => seq(choice($.identifier, $._reserved_identifier, $.generic_type), $.record_pattern_body),
++    type_pattern: $ => seq(optional($.modifiers), $._unannotated_type, choice($.identifier, $._reserved_identifier)),
++    record_pattern: $ => seq(choice($.identifier, $._reserved_identifier, $.scoped_type_identifier, $.generic_type), $.record_pattern_body),
+     record_pattern_body: $ => seq('(', commaSep(choice($.record_pattern_component, $.record_pattern)), ')'),
+     record_pattern_component: $ => choice(
+       $.underscore_pattern,
+       seq(
++        optional($.modifiers),
+         $._unannotated_type,
+         choice($.identifier, $._reserved_identifier),
+       ),
+@@ -660,6 +661,7 @@ module.exports = grammar({
+       ),
+       $.identifier,
+       $.field_access,
++      $.this,
+     ),
+ 
+     if_statement: $ => prec.right(seq(

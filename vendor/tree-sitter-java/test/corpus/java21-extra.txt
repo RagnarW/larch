@@ -1,0 +1,201 @@
+================================================================================
+Record pattern with a qualified type
+================================================================================
+
+class A {
+  void f(Object o) {
+    if (o instanceof Shape.Circle(var r)) {}
+    switch (o) {
+      case a.b.Result.Success(Version v, final int n) -> {}
+      default -> {}
+    }
+  }
+}
+
+--------------------------------------------------------------------------------
+
+(program
+  (class_declaration
+    (identifier)
+    (class_body
+      (method_declaration
+        (void_type)
+        (identifier)
+        (formal_parameters
+          (formal_parameter
+            (type_identifier)
+            (identifier)))
+        (block
+          (if_statement
+            (parenthesized_expression
+              (instanceof_expression
+                (identifier)
+                (record_pattern
+                  (scoped_type_identifier
+                    (type_identifier)
+                    (type_identifier))
+                  (record_pattern_body
+                    (record_pattern_component
+                      (type_identifier)
+                      (identifier))))))
+            (block))
+          (switch_expression
+            (parenthesized_expression
+              (identifier))
+            (switch_block
+              (switch_rule
+                (switch_label
+                  (pattern
+                    (record_pattern
+                      (scoped_type_identifier
+                        (scoped_type_identifier
+                          (scoped_type_identifier
+                            (type_identifier)
+                            (type_identifier))
+                          (type_identifier))
+                        (type_identifier))
+                      (record_pattern_body
+                        (record_pattern_component
+                          (type_identifier)
+                          (identifier))
+                        (record_pattern_component
+                          (modifiers)
+                          (integral_type)
+                          (identifier))))))
+                (block))
+              (switch_rule
+                (switch_label)
+                (block)))))))))
+
+================================================================================
+Modifiers in a type pattern
+================================================================================
+
+class A {
+  void f(Object o) {
+    switch (o) {
+      case final Value v when v.ok() -> {}
+      case @Ann final Text t -> {}
+      default -> {}
+    }
+  }
+}
+
+--------------------------------------------------------------------------------
+
+(program
+  (class_declaration
+    (identifier)
+    (class_body
+      (method_declaration
+        (void_type)
+        (identifier)
+        (formal_parameters
+          (formal_parameter
+            (type_identifier)
+            (identifier)))
+        (block
+          (switch_expression
+            (parenthesized_expression
+              (identifier))
+            (switch_block
+              (switch_rule
+                (switch_label
+                  (pattern
+                    (type_pattern
+                      (modifiers)
+                      (type_identifier)
+                      (identifier)))
+                  (guard
+                    (method_invocation
+                      (identifier)
+                      (identifier)
+                      (argument_list))))
+                (block))
+              (switch_rule
+                (switch_label
+                  (pattern
+                    (type_pattern
+                      (modifiers
+                        (marker_annotation
+                          (identifier)))
+                      (type_identifier)
+                      (identifier))))
+                (block))
+              (switch_rule
+                (switch_label)
+                (block)))))))))
+
+================================================================================
+Number literals with several underscores
+================================================================================
+
+class A {
+  long a = 0b0000__1000L;
+  long b = 0x00__FF;
+  long c = 0_7__7;
+  long d = 1__000;
+  double e = 1.5__5e1__0;
+}
+
+--------------------------------------------------------------------------------
+
+(program
+  (class_declaration
+    (identifier)
+    (class_body
+      (field_declaration
+        (integral_type)
+        (variable_declarator
+          (identifier)
+          (binary_integer_literal)))
+      (field_declaration
+        (integral_type)
+        (variable_declarator
+          (identifier)
+          (hex_integer_literal)))
+      (field_declaration
+        (integral_type)
+        (variable_declarator
+          (identifier)
+          (octal_integer_literal)))
+      (field_declaration
+        (integral_type)
+        (variable_declarator
+          (identifier)
+          (decimal_integer_literal)))
+      (field_declaration
+        (floating_point_type)
+        (variable_declarator
+          (identifier)
+          (decimal_floating_point_literal))))))
+
+================================================================================
+Try with this as the resource
+================================================================================
+
+class A implements AutoCloseable {
+  void f() {
+    try (this) {}
+  }
+}
+
+--------------------------------------------------------------------------------
+
+(program
+  (class_declaration
+    (identifier)
+    (super_interfaces
+      (type_list
+        (type_identifier)))
+    (class_body
+      (method_declaration
+        (void_type)
+        (identifier)
+        (formal_parameters)
+        (block
+          (try_with_resources_statement
+            (resource_specification
+              (resource
+                (this)))
+            (block)))))))

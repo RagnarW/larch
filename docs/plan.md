@@ -124,17 +124,14 @@ reference, with its name as written: `Thing`, `Outer.Inner` or `p.Thing`. The pa
 ### Decisions
 
 - Git through the `git` command. A library (for example `gix`) can come later, behind the same interface.
-- tree-sitter with the `tree-sitter-java` grammar.
+- tree-sitter with the `tree-sitter-java` grammar, patched (see "The grammar").
 - `serde_json` for JSON. `clap` for the command line.
 - The cache folder: `LARCH_CACHE`, or `~/.cache/larch/` when it is not set. Entries are keyed by blob ID and the
   analyser version, so one folder serves all repositories.
 
-### Known gaps
+### The grammar
 
-The `tree-sitter-java` grammar (0.23.5, the latest release) cannot parse some Java 21 syntax. A file with it gives no
-types (the parse-error rule):
-
-- a record pattern with a qualified type: `x instanceof Shape.Circle(var r)`;
-- `final` in a type pattern: `case final Circle c ->`;
-- a binary literal with two underscores in a row: `0b0000__1000`;
-- `try (this)`.
+The `tree-sitter-java` release (0.23.5, the latest) cannot parse some Java 21 syntax: a record pattern with a
+qualified type, `final` in a type pattern, several underscores in a number literal, and `try (this)`. A file with
+such syntax would give no types. Larch therefore uses a patched copy of the grammar in `vendor/tree-sitter-java/`
+(MIT license). Its README lists the changes and how to regenerate the parser. The fixes can go upstream later.

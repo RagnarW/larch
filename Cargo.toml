@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# Vendored code keeps the format and lints of its upstream.
+exclude = ["vendor/tree-sitter-java"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,5 +16,5 @@ clap = { version = "4.6", features = ["derive"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 tree-sitter = "0.27"
-tree-sitter-java = "0.23"
+tree-sitter-java = { package = "larch-tree-sitter-java", path = "vendor/tree-sitter-java" }
 tempfile = "3"

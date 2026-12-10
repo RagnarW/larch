@@ -1,2 +1,5 @@
 Larch
 Copyright 2026 Ragnar Wernersson
+
+vendor/tree-sitter-java/ holds the tree-sitter Java grammar, with changes. It is under the MIT license:
+Copyright (c) 2017 Ayman Nadeem. See vendor/tree-sitter-java/LICENSE.

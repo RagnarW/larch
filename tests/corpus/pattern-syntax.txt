@@ -1,0 +1,39 @@
+# Newer syntax that a parser must read: a record pattern with a qualified type, final in a type pattern and in a
+# record component, several underscores in a number literal, and try (this). The qualified types are body edges,
+# like other patterns.
+=== p/Shapes.java
+package p;
+public final class Shapes {
+    static int size(Shape s) {
+        if (s instanceof Shape.Circle(final int r)) { return r; }
+        return switch (s) {
+            case Shape.Square(Side side) -> side.length();
+            case final Shape.Circle c -> 0b0000__0001;
+            default -> 1__000;
+        };
+    }
+}
+=== p/Shape.java
+package p;
+public sealed interface Shape {
+    record Circle(int r) implements Shape { }
+    record Square(Side side) implements Shape { }
+}
+=== p/Side.java
+package p;
+public record Side(int length) { }
+=== p/Res.java
+package p;
+public class Res implements AutoCloseable {
+    void use() throws Exception { try (this) { } }
+    public void close() { }
+}
+--- types
+p.Res: class, m, main
+p.Shape: interface, m, main
+p.Shapes: class, m, main
+p.Side: record, m, main
+--- edges
+p.Shape -> p.Side: signature
+p.Shapes -> p.Shape: signature, body
+p.Shapes -> p.Side: body
