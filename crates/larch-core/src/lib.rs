@@ -4,6 +4,8 @@
 //! can run natively and as WebAssembly.
 
 pub mod changes;
+pub mod rank;
+pub mod timeline;
 
 pub use changes::{Change, ChangeKind, Member, Shape};
 
@@ -33,7 +35,7 @@ pub mod kind {
 }
 
 /// A top-level type at one commit.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct Type {
     pub fqn: String,
     /// `class`, `abstract class`, `interface`, `enum`, `record` or `annotation` for Java.

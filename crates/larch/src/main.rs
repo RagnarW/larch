@@ -1,5 +1,6 @@
 mod cache;
 mod git;
+mod index;
 
 use clap::{Parser, Subcommand};
 use larch_core::{Analyser, Cache, ChangeKind, Error, NoCache, Snapshot, kind};
@@ -39,12 +40,27 @@ enum Command {
         #[arg(long)]
         to: String,
     },
+    /// Write the timeline of a stack of pull requests, as JSON.
+    Index {
+        /// The git repository.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// The stack: a file with the repository name and the pull requests, bottom first.
+        #[arg(long)]
+        fixture: PathBuf,
+        /// The timeline file.
+        #[arg(long, default_value = "timeline.json")]
+        out: PathBuf,
+    },
 }
 
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Command::Facts { repo, at } => facts(&repo, &at),
         Command::Changes { repo, from, to } => changes(&repo, &from, &to),
+        Command::Index { repo, fixture, out } => {
+            with_cache(|cache| index::index(&repo, &fixture, &out, cache)).map(|()| ExitCode::SUCCESS)
+        }
     };
     match result {
         Ok(code) => code,
@@ -75,15 +91,18 @@ struct FileOut<'a> {
     error: Option<&'a str>,
 }
 
-/// The snapshot of one commit, with the cache in `LARCH_CACHE` or the user cache folder.
+/// Runs `f` with the cache in `LARCH_CACHE` or the user cache folder, or with no cache.
+fn with_cache<T>(f: impl FnOnce(&dyn Cache) -> Result<T, Error>) -> Result<T, Error> {
+    match cache::DirCache::from_env() {
+        Some(c) => f(&c),
+        None => f(&NoCache),
+    }
+}
+
+/// The snapshot of one commit.
 fn snapshot(git: &mut git::Git, commit: &str) -> Result<Snapshot, Error> {
     let files = git.files(commit)?;
-    let dir_cache = cache::DirCache::from_env();
-    let cache: &dyn Cache = match &dir_cache {
-        Some(c) => c,
-        None => &NoCache,
-    };
-    JavaAnalyser.analyse(&files, git, cache)
+    with_cache(|cache| JavaAnalyser::default().analyse(&files, git, cache))
 }
 
 fn facts(repo: &std::path::Path, at: &str) -> Result<ExitCode, Error> {

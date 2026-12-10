@@ -12,57 +12,87 @@ pub use paths::{ROOT_MODULE, source_path};
 
 use larch_core::{Analyser, BlobSource, Cache, Error, Snapshot, SourceFile};
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// Changes when the facts of a file change, so that old cache entries are not used.
 pub const VERSION: &str = "java-3";
 
-/// The Java analyser.
+/// The Java analyser. It keeps the facts of each blob that it read in memory, so a second commit of the same
+/// repository reads and parses only the files that changed.
 #[derive(Default)]
-pub struct JavaAnalyser;
+pub struct JavaAnalyser {
+    memo: Mutex<HashMap<String, Arc<FileFacts>>>,
+    /// The files parsed, and the files read from the cache.
+    pub parsed: AtomicUsize,
+    pub from_cache: AtomicUsize,
+}
 
 impl Analyser for JavaAnalyser {
     fn analyse(&self, files: &[SourceFile], blobs: &mut dyn BlobSource, cache: &dyn Cache) -> Result<Snapshot, Error> {
         let sources: Vec<&SourceFile> = files.iter().filter(|f| source_path(&f.path).is_some()).collect();
-        let facts = facts_by_blob(&sources, blobs, cache)?;
-        let by_path: BTreeMap<String, FileFacts> =
+        let facts = self.facts_by_blob(&sources, blobs, cache)?;
+        let by_path: BTreeMap<String, Arc<FileFacts>> =
             sources.iter().map(|f| (f.path.clone(), facts[f.blob.as_str()].clone())).collect();
         let (mut types, edges) = resolve::resolve(&by_path);
         let blobs: HashMap<&str, &str> = sources.iter().map(|f| (f.path.as_str(), f.blob.as_str())).collect();
         for t in types.values_mut() {
             t.shape.blob = blobs[t.path.as_str()].to_string();
         }
-        let files = by_path.into_iter().map(|(path, f)| (path, f.error)).collect();
+        let files = by_path.into_iter().map(|(path, f)| (path, f.error.clone())).collect();
         Ok(Snapshot { types, edges, files })
     }
 }
 
-/// The facts of each blob: from the cache, or read and parsed, in parallel.
-fn facts_by_blob<'a>(
-    sources: &[&'a SourceFile],
+impl JavaAnalyser {
+    /// The facts of each blob: from memory, from the cache, or read and parsed, in parallel.
+    fn facts_by_blob(
+        &self,
+        sources: &[&SourceFile],
+        blobs: &mut dyn BlobSource,
+        cache: &dyn Cache,
+    ) -> Result<HashMap<String, Arc<FileFacts>>, Error> {
+        let mut memo = self.memo.lock().expect("the memo lock is not poisoned");
+        let mut facts: HashMap<String, Arc<FileFacts>> = HashMap::new();
+        let mut missing: Vec<&str> = Vec::new();
+        for source in sources {
+            let blob = source.blob.as_str();
+            if facts.contains_key(blob) || missing.contains(&blob) {
+                continue;
+            }
+            if let Some(known) = memo.get(blob) {
+                facts.insert(blob.to_string(), known.clone());
+                continue;
+            }
+            match cache.get(&cache_key(blob)).and_then(|bytes| serde_json::from_slice::<FileFacts>(&bytes).ok()) {
+                Some(cached) => {
+                    self.from_cache.fetch_add(1, Ordering::Relaxed);
+                    facts.insert(blob.to_string(), Arc::new(cached));
+                }
+                None => missing.push(blob),
+            }
+        }
+        if !missing.is_empty() {
+            self.parsed.fetch_add(missing.len(), Ordering::Relaxed);
+            facts.extend(parse(&missing, blobs, cache)?.into_iter().map(|(id, f)| (id.to_string(), Arc::new(f))));
+        }
+        for (blob, f) in &facts {
+            memo.entry(blob.clone()).or_insert_with(|| f.clone());
+        }
+        Ok(facts)
+    }
+}
+
+/// Reads and parses blobs, in parallel, and puts their facts in the cache.
+fn parse<'a>(
+    missing: &[&'a str],
     blobs: &mut dyn BlobSource,
     cache: &dyn Cache,
-) -> Result<HashMap<&'a str, FileFacts>, Error> {
-    let mut facts: HashMap<&str, FileFacts> = HashMap::new();
-    let mut missing: Vec<&str> = Vec::new();
-    for source in sources {
-        let blob = source.blob.as_str();
-        if facts.contains_key(blob) || missing.contains(&blob) {
-            continue;
-        }
-        match cache.get(&cache_key(blob)).and_then(|bytes| serde_json::from_slice::<FileFacts>(&bytes).ok()) {
-            Some(cached) => {
-                facts.insert(blob, cached);
-            }
-            None => missing.push(blob),
-        }
-    }
-    if missing.is_empty() {
-        return Ok(facts);
-    }
-    let contents = blobs.read_blobs(&missing)?;
+) -> Result<Vec<(&'a str, FileFacts)>, Error> {
+    let contents = blobs.read_blobs(missing)?;
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(missing.len());
     let chunk = missing.len().div_ceil(threads);
-    let parsed: Vec<(&str, FileFacts)> = std::thread::scope(|scope| {
+    Ok(std::thread::scope(|scope| {
         let handles: Vec<_> = missing
             .chunks(chunk)
             .map(|ids| {
@@ -86,9 +116,7 @@ fn facts_by_blob<'a>(
             })
             .collect();
         handles.into_iter().flat_map(|h| h.join().expect("a parser thread does not panic")).collect()
-    });
-    facts.extend(parsed);
-    Ok(facts)
+    }))
 }
 
 fn cache_key(blob: &str) -> String {

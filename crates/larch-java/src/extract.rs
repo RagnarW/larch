@@ -36,7 +36,7 @@ pub struct TypeFacts {
     /// The names of the nested types and type parameters declared anywhere in the type.
     pub local_names: BTreeSet<String>,
     /// The members that other types can see, by key (see [`shape::members`]).
-    pub members: BTreeMap<String, Member>,
+    pub members: std::sync::Arc<BTreeMap<String, Member>>,
     /// A fingerprint of the code (see [`shape::body`]).
     pub body: String,
 }
@@ -140,7 +140,7 @@ fn type_facts(decl: Node, src: &[u8]) -> TypeFacts {
     let mut facts = TypeFacts {
         name: decl.child_by_field_name("name").map(|n| text(n, src)).unwrap_or_default(),
         kind: type_kind(decl),
-        members: shape::members(decl, src),
+        members: std::sync::Arc::new(shape::members(decl, src)),
         body: shape::body(decl, src),
         ..TypeFacts::default()
     };

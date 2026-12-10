@@ -1,0 +1,2018 @@
+{
+  "formatVersion": 1,
+  "key": {
+    "repo": "example/shop",
+    "baseOid": "6f19af9015cf190f778f371bdb0a0d64cdff794b",
+    "prs": [
+      101,
+      102,
+      103
+    ],
+    "headOids": [
+      "df58d95d1b5d602774c9fc090164a1df163bd42a",
+      "2715375cc69b5a1843de28c37c2166eeeaefe325",
+      "4786b9ff01153b19b8d4093c7d0bcdd2f5ad44b2"
+    ]
+  },
+  "generatedAt": "2000-01-01T00:00:00Z",
+  "warnings": [],
+  "prs": [
+    {
+      "number": 101,
+      "kind": "pr",
+      "title": "Add an order cache",
+      "url": "https://github.com/example/shop/pull/101",
+      "headRefName": "feat/order-cache",
+      "headOid": "df58d95d1b5d602774c9fc090164a1df163bd42a",
+      "segmentBase": "6f19af9015cf190f778f371bdb0a0d64cdff794b",
+      "linear": true,
+      "firstPos": 1,
+      "lastPos": 2,
+      "mergeCommits": 0,
+      "description": "Keep placed orders in a cache, so that a read does not go to the store."
+    },
+    {
+      "number": 102,
+      "kind": "pr",
+      "title": "Move the codec and write through a writer",
+      "url": "https://github.com/example/shop/pull/102",
+      "headRefName": "feat/codec",
+      "headOid": "2715375cc69b5a1843de28c37c2166eeeaefe325",
+      "segmentBase": "df58d95d1b5d602774c9fc090164a1df163bd42a",
+      "linear": true,
+      "firstPos": 3,
+      "lastPos": 4,
+      "mergeCommits": 0,
+      "description": "The codec gets its own package. Records are written through one writer. The compactor is not used."
+    },
+    {
+      "number": 103,
+      "kind": "pr",
+      "title": "Publish order events",
+      "url": "https://github.com/example/shop/pull/103",
+      "headRefName": "feat/order-events",
+      "headOid": "4786b9ff01153b19b8d4093c7d0bcdd2f5ad44b2",
+      "segmentBase": "2715375cc69b5a1843de28c37c2166eeeaefe325",
+      "linear": true,
+      "firstPos": 5,
+      "lastPos": 6,
+      "mergeCommits": 0,
+      "description": "The order service publishes an event when an order is placed. The handler reserves stock."
+    }
+  ],
+  "positions": [
+    {
+      "pos": 0,
+      "sha": "6f19af9015cf190f778f371bdb0a0d64cdff794b",
+      "subject": "Check the checksum when a record is written",
+      "body": "",
+      "prBoundary": false,
+      "breakBefore": false,
+      "kind": "base"
+    },
+    {
+      "pos": 1,
+      "sha": "cf29031fb938c821fab81312a41d05cb51aad8ac",
+      "subject": "Add an order cache",
+      "body": "",
+      "pr": 101,
+      "prBoundary": false,
+      "breakBefore": false,
+      "kind": "commit"
+    },
+    {
+      "pos": 2,
+      "sha": "df58d95d1b5d602774c9fc090164a1df163bd42a",
+      "subject": "Test the order cache",
+      "body": "",
+      "pr": 101,
+      "prBoundary": true,
+      "breakBefore": false,
+      "kind": "commit"
+    },
+    {
+      "pos": 3,
+      "sha": "31b28b73383dc9b3b123af1b53c41d27ad9df0de",
+      "subject": "Move the record codec to its own package",
+      "body": "",
+      "pr": 102,
+      "prBoundary": false,
+      "breakBefore": false,
+      "kind": "commit"
+    },
+    {
+      "pos": 4,
+      "sha": "2715375cc69b5a1843de28c37c2166eeeaefe325",
+      "subject": "Write records through a writer, and remove the compactor",
+      "body": "",
+      "pr": 102,
+      "prBoundary": true,
+      "breakBefore": false,
+      "kind": "commit"
+    },
+    {
+      "pos": 5,
+      "sha": "6a52734547f9a4d83110474791de1ec534a54126",
+      "subject": "Publish an event when an order is placed",
+      "body": "",
+      "pr": 103,
+      "prBoundary": false,
+      "breakBefore": false,
+      "kind": "commit"
+    },
+    {
+      "pos": 6,
+      "sha": "4786b9ff01153b19b8d4093c7d0bcdd2f5ad44b2",
+      "subject": "Reserve stock in the handler",
+      "body": "",
+      "pr": 103,
+      "prBoundary": true,
+      "breakBefore": false,
+      "kind": "commit"
+    }
+  ],
+  "modules": [
+    "core",
+    "app",
+    "store"
+  ],
+  "types": [
+    {
+      "id": 0,
+      "fqn": "org.example.core.Clock",
+      "name": "Clock",
+      "kind": "interface",
+      "module": 0,
+      "test": false
+    },
+    {
+      "id": 1,
+      "fqn": "org.example.core.OrderCache",
+      "name": "OrderCache",
+      "kind": "class",
+      "module": 0,
+      "test": false
+    },
+    {
+      "id": 2,
+      "fqn": "org.example.core.Order",
+      "name": "Order",
+      "kind": "class",
+      "module": 0,
+      "test": false
+    },
+    {
+      "id": 3,
+      "fqn": "org.example.core.Item",
+      "name": "Item",
+      "kind": "record",
+      "module": 0,
+      "test": false
+    },
+    {
+      "id": 4,
+      "fqn": "org.example.core.Pricing",
+      "name": "Pricing",
+      "kind": "class",
+      "module": 0,
+      "test": false
+    },
+    {
+      "id": 5,
+      "fqn": "org.example.core.Customer",
+      "name": "Customer",
+      "kind": "class",
+      "module": 0,
+      "test": false
+    },
+    {
+      "id": 6,
+      "fqn": "org.example.core.Inventory",
+      "name": "Inventory",
+      "kind": "class",
+      "module": 0,
+      "test": false
+    },
+    {
+      "id": 7,
+      "fqn": "org.example.core.Money",
+      "name": "Money",
+      "kind": "record",
+      "module": 0,
+      "test": false
+    },
+    {
+      "id": 8,
+      "fqn": "org.example.app.OrderHandler",
+      "name": "OrderHandler",
+      "kind": "class",
+      "module": 1,
+      "test": false
+    },
+    {
+      "id": 9,
+      "fqn": "org.example.core.OrderRepository",
+      "name": "OrderRepository",
+      "kind": "class",
+      "module": 0,
+      "test": false
+    },
+    {
+      "id": 10,
+      "fqn": "org.example.core.Discount",
+      "name": "Discount",
+      "kind": "class",
+      "module": 0,
+      "test": false
+    },
+    {
+      "id": 11,
+      "fqn": "org.example.core.PriceRule",
+      "name": "PriceRule",
+      "kind": "interface",
+      "module": 0,
+      "test": false
+    },
+    {
+      "id": 12,
+      "fqn": "org.example.core.Stock",
+      "name": "Stock",
+      "kind": "class",
+      "module": 0,
+      "test": false
+    },
+    {
+      "id": 13,
+      "fqn": "org.example.app.Routes",
+      "name": "Routes",
+      "kind": "class",
+      "module": 1,
+      "test": false
+    },
+    {
+      "id": 14,
+      "fqn": "org.example.core.events.EventBus",
+      "name": "EventBus",
+      "kind": "class",
+      "module": 0,
+      "test": false
+    },
+    {
+      "id": 15,
+      "fqn": "org.example.core.CustomerService",
+      "name": "CustomerService",
+      "kind": "class",
+      "module": 0,
+      "test": false
+    },
+    {
+      "id": 16,
+      "fqn": "org.example.core.Address",
+      "name": "Address",
+      "kind": "record",
+      "module": 0,
+      "test": false
+    },
+    {
+      "id": 17,
+      "fqn": "org.example.app.CustomerHandler",
+      "name": "CustomerHandler",
+      "kind": "class",
+      "module": 1,
+      "test": false
+    },
+    {
+      "id": 18,
+      "fqn": "org.example.core.OrderService",
+      "name": "OrderService",
+      "kind": "class",
+      "module": 0,
+      "test": false
+    },
+    {
+      "id": 19,
+      "fqn": "org.example.core.OrderCacheTest",
+      "name": "OrderCacheTest",
+      "kind": "class",
+      "module": 0,
+      "test": true
+    },
+    {
+      "id": 20,
+      "fqn": "org.example.core.OrderServiceTest",
+      "name": "OrderServiceTest",
+      "kind": "class",
+      "module": 0,
+      "test": true
+    },
+    {
+      "id": 21,
+      "fqn": "org.example.store.Record",
+      "name": "Record",
+      "kind": "class",
+      "module": 2,
+      "test": false
+    },
+    {
+      "id": 22,
+      "fqn": "org.example.store.Checksum",
+      "name": "Checksum",
+      "kind": "class",
+      "module": 2,
+      "test": false
+    },
+    {
+      "id": 23,
+      "fqn": "org.example.store.Store",
+      "name": "Store",
+      "kind": "interface",
+      "module": 2,
+      "test": false
+    },
+    {
+      "id": 24,
+      "fqn": "org.example.store.FileStore",
+      "name": "FileStore",
+      "kind": "class",
+      "module": 2,
+      "test": false
+    },
+    {
+      "id": 25,
+      "fqn": "org.example.store.Key",
+      "name": "Key",
+      "kind": "record",
+      "module": 2,
+      "test": false
+    },
+    {
+      "id": 26,
+      "fqn": "org.example.store.MemoryStore",
+      "name": "MemoryStore",
+      "kind": "class",
+      "module": 2,
+      "test": false
+    },
+    {
+      "id": 27,
+      "fqn": "org.example.store.StoreConfig",
+      "name": "StoreConfig",
+      "kind": "class",
+      "module": 2,
+      "test": false
+    },
+    {
+      "id": 28,
+      "fqn": "org.example.store.Compactor",
+      "name": "Compactor",
+      "kind": "class",
+      "module": 2,
+      "test": false
+    },
+    {
+      "id": 29,
+      "fqn": "org.example.store.Index",
+      "name": "Index",
+      "kind": "class",
+      "module": 2,
+      "test": false
+    },
+    {
+      "id": 30,
+      "fqn": "org.example.store.IndexBuilder",
+      "name": "IndexBuilder",
+      "kind": "class",
+      "module": 2,
+      "test": false
+    },
+    {
+      "id": 31,
+      "fqn": "org.example.store.codec.RecordCodec",
+      "name": "RecordCodec",
+      "kind": "class",
+      "module": 2,
+      "test": false
+    },
+    {
+      "id": 32,
+      "fqn": "org.example.store.RecordCodec",
+      "name": "RecordCodec",
+      "kind": "class",
+      "module": 2,
+      "test": false
+    },
+    {
+      "id": 33,
+      "fqn": "org.example.store.RecordWriter",
+      "name": "RecordWriter",
+      "kind": "class",
+      "module": 2,
+      "test": false
+    },
+    {
+      "id": 34,
+      "fqn": "org.example.core.events.Event",
+      "name": "Event",
+      "kind": "interface",
+      "module": 0,
+      "test": false
+    },
+    {
+      "id": 35,
+      "fqn": "org.example.core.events.OrderPlaced",
+      "name": "OrderPlaced",
+      "kind": "record",
+      "module": 0,
+      "test": false
+    },
+    {
+      "id": 36,
+      "fqn": "org.example.core.events.Listener",
+      "name": "Listener",
+      "kind": "interface",
+      "module": 0,
+      "test": false
+    },
+    {
+      "id": 37,
+      "fqn": "org.example.app.App",
+      "name": "App",
+      "kind": "class",
+      "module": 1,
+      "test": false
+    },
+    {
+      "id": 38,
+      "fqn": "org.example.store.FileStoreTest",
+      "name": "FileStoreTest",
+      "kind": "class",
+      "module": 2,
+      "test": true
+    }
+  ],
+  "changes": [
+    {
+      "pos": 1,
+      "type": 1,
+      "kind": "ADDED"
+    },
+    {
+      "pos": 1,
+      "type": 18,
+      "kind": "SIG"
+    },
+    {
+      "pos": 2,
+      "type": 19,
+      "kind": "ADDED"
+    },
+    {
+      "pos": 2,
+      "type": 20,
+      "kind": "SIG"
+    },
+    {
+      "pos": 3,
+      "type": 31,
+      "kind": "MOVED",
+      "movedFrom": 32
+    },
+    {
+      "pos": 4,
+      "type": 33,
+      "kind": "ADDED"
+    },
+    {
+      "pos": 4,
+      "type": 28,
+      "kind": "REMOVED"
+    },
+    {
+      "pos": 4,
+      "type": 9,
+      "kind": "SIG",
+      "members": [
+        "config",
+        "store"
+      ]
+    },
+    {
+      "pos": 4,
+      "type": 24,
+      "kind": "SIG",
+      "members": [
+        "compactor"
+      ]
+    },
+    {
+      "pos": 5,
+      "type": 35,
+      "kind": "ADDED"
+    },
+    {
+      "pos": 5,
+      "type": 8,
+      "kind": "SIG",
+      "members": [
+        "bus"
+      ]
+    },
+    {
+      "pos": 5,
+      "type": 18,
+      "kind": "SIG"
+    },
+    {
+      "pos": 5,
+      "type": 14,
+      "kind": "BODY"
+    },
+    {
+      "pos": 6,
+      "type": 8,
+      "kind": "SIG"
+    },
+    {
+      "pos": 6,
+      "type": 6,
+      "kind": "SIG",
+      "members": [
+        "stock"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "source": 32,
+      "target": 21,
+      "intervals": [
+        {
+          "from": 0,
+          "to": 3,
+          "kind": 56
+        }
+      ]
+    },
+    {
+      "source": 32,
+      "target": 22,
+      "intervals": [
+        {
+          "from": 0,
+          "to": 3,
+          "kind": 16
+        }
+      ]
+    },
+    {
+      "source": 9,
+      "target": 32,
+      "intervals": [
+        {
+          "from": 0,
+          "to": 3,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 24,
+      "target": 28,
+      "intervals": [
+        {
+          "from": 0,
+          "to": 4,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 28,
+      "target": 23,
+      "intervals": [
+        {
+          "from": 0,
+          "to": 4,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 9,
+      "target": 22,
+      "intervals": [
+        {
+          "from": 0,
+          "to": 4,
+          "kind": 16
+        }
+      ]
+    },
+    {
+      "source": 9,
+      "target": 27,
+      "intervals": [
+        {
+          "from": 0,
+          "to": 4,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 9,
+      "target": 23,
+      "intervals": [
+        {
+          "from": 0,
+          "to": 4,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 8,
+      "target": 14,
+      "intervals": [
+        {
+          "from": 0,
+          "to": 5,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 6,
+      "target": 12,
+      "intervals": [
+        {
+          "from": 0,
+          "to": 6,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 1,
+      "target": 2,
+      "intervals": [
+        {
+          "from": 1,
+          "kind": 12
+        }
+      ]
+    },
+    {
+      "source": 20,
+      "target": 1,
+      "intervals": [
+        {
+          "from": 2,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 18,
+      "target": 6,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 8,
+      "target": 18,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 18,
+      "target": 4,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 24,
+      "target": 27,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 20,
+      "target": 18,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 8,
+      "target": 2,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 16
+        }
+      ]
+    },
+    {
+      "source": 31,
+      "target": 21,
+      "intervals": [
+        {
+          "from": 3,
+          "kind": 56
+        }
+      ]
+    },
+    {
+      "source": 1,
+      "target": 0,
+      "intervals": [
+        {
+          "from": 1,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 24,
+      "target": 22,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 16
+        }
+      ]
+    },
+    {
+      "source": 18,
+      "target": 3,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 8
+        }
+      ]
+    },
+    {
+      "source": 24,
+      "target": 23,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 2
+        }
+      ]
+    },
+    {
+      "source": 18,
+      "target": 2,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 56
+        }
+      ]
+    },
+    {
+      "source": 18,
+      "target": 14,
+      "intervals": [
+        {
+          "from": 5,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 33,
+      "target": 21,
+      "intervals": [
+        {
+          "from": 4,
+          "kind": 8
+        }
+      ]
+    },
+    {
+      "source": 18,
+      "target": 9,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 9,
+      "target": 2,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 8
+        }
+      ]
+    },
+    {
+      "source": 38,
+      "target": 24,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 8,
+      "target": 12,
+      "intervals": [
+        {
+          "from": 6,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 20,
+      "target": 4,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 6,
+      "target": 3,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 8
+        }
+      ]
+    },
+    {
+      "source": 9,
+      "target": 33,
+      "intervals": [
+        {
+          "from": 4,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 14,
+      "target": 34,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 8
+        }
+      ]
+    },
+    {
+      "source": 8,
+      "target": 5,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 8
+        }
+      ]
+    },
+    {
+      "source": 31,
+      "target": 22,
+      "intervals": [
+        {
+          "from": 3,
+          "kind": 16
+        }
+      ]
+    },
+    {
+      "source": 24,
+      "target": 25,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 8
+        }
+      ]
+    },
+    {
+      "source": 33,
+      "target": 22,
+      "intervals": [
+        {
+          "from": 4,
+          "kind": 16
+        }
+      ]
+    },
+    {
+      "source": 24,
+      "target": 21,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 8
+        }
+      ]
+    },
+    {
+      "source": 33,
+      "target": 23,
+      "intervals": [
+        {
+          "from": 4,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 18,
+      "target": 5,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 8
+        }
+      ]
+    },
+    {
+      "source": 24,
+      "target": 29,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 18,
+      "target": 1,
+      "intervals": [
+        {
+          "from": 1,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 9,
+      "target": 31,
+      "intervals": [
+        {
+          "from": 3,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 35,
+      "target": 34,
+      "intervals": [
+        {
+          "from": 5,
+          "kind": 2
+        }
+      ]
+    },
+    {
+      "source": 18,
+      "target": 7,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 16
+        }
+      ]
+    },
+    {
+      "source": 14,
+      "target": 36,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 13,
+      "target": 8,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 19,
+      "target": 0,
+      "intervals": [
+        {
+          "from": 2,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 18,
+      "target": 35,
+      "intervals": [
+        {
+          "from": 5,
+          "kind": 48
+        }
+      ]
+    },
+    {
+      "source": 19,
+      "target": 1,
+      "intervals": [
+        {
+          "from": 2,
+          "kind": 4
+        }
+      ]
+    },
+    {
+      "source": 9,
+      "target": 21,
+      "intervals": [
+        {
+          "from": 0,
+          "kind": 16
+        }
+      ]
+    }
+  ],
+  "selections": {
+    "pr:101": {
+      "id": "pr:101",
+      "label": "#101 Add an order cache",
+      "from": 0,
+      "to": 2,
+      "touched": [
+        1,
+        19,
+        18,
+        20
+      ],
+      "related": [
+        {
+          "type": 2,
+          "score": 0.0443,
+          "state": "NEWLY_USED",
+          "startedBy": [
+            1
+          ],
+          "stoppedBy": []
+        },
+        {
+          "type": 0,
+          "score": 0.04024,
+          "state": "NEWLY_USED",
+          "startedBy": [
+            1
+          ],
+          "stoppedBy": []
+        }
+      ],
+      "context": [
+        {
+          "type": 3,
+          "score": 0.03022
+        },
+        {
+          "type": 4,
+          "score": 0.02668
+        },
+        {
+          "type": 5,
+          "score": 0.02623
+        },
+        {
+          "type": 6,
+          "score": 0.02617
+        },
+        {
+          "type": 7,
+          "score": 0.02583
+        },
+        {
+          "type": 8,
+          "score": 0.02387
+        },
+        {
+          "type": 9,
+          "score": 0.02025
+        },
+        {
+          "type": 10,
+          "score": 0.01957
+        },
+        {
+          "type": 11,
+          "score": 0.01957
+        },
+        {
+          "type": 12,
+          "score": 0.0113
+        },
+        {
+          "type": 13,
+          "score": 0.01057
+        },
+        {
+          "type": 14,
+          "score": 0.01018
+        },
+        {
+          "type": 15,
+          "score": 0.009704
+        },
+        {
+          "type": 16,
+          "score": 0.009164
+        },
+        {
+          "type": 17,
+          "score": 0.008121
+        }
+      ]
+    },
+    "pr:102": {
+      "id": "pr:102",
+      "label": "#102 Move the codec and write through a writer",
+      "from": 2,
+      "to": 4,
+      "touched": [
+        33,
+        28,
+        31,
+        9,
+        24
+      ],
+      "related": [
+        {
+          "type": 21,
+          "score": 0.0537,
+          "state": "NEWLY_USED",
+          "startedBy": [
+            33
+          ],
+          "stoppedBy": []
+        },
+        {
+          "type": 23,
+          "score": 0.04612,
+          "state": "REFACTOR_MOVE",
+          "startedBy": [
+            33
+          ],
+          "stoppedBy": [
+            9
+          ]
+        },
+        {
+          "type": 22,
+          "score": 0.03675,
+          "state": "REFACTOR_MOVE",
+          "startedBy": [
+            33
+          ],
+          "stoppedBy": [
+            9
+          ]
+        },
+        {
+          "type": 27,
+          "score": 0.01817,
+          "state": "NO_LONGER_USED",
+          "startedBy": [],
+          "stoppedBy": [
+            9
+          ]
+        }
+      ],
+      "context": [
+        {
+          "type": 25,
+          "score": 0.03408
+        },
+        {
+          "type": 26,
+          "score": 0.02871
+        },
+        {
+          "type": 29,
+          "score": 0.02668
+        },
+        {
+          "type": 18,
+          "score": 0.01783
+        },
+        {
+          "type": 2,
+          "score": 0.01546
+        },
+        {
+          "type": 30,
+          "score": 0.01152
+        },
+        {
+          "type": 3,
+          "score": 0.008322
+        },
+        {
+          "type": 1,
+          "score": 0.00832
+        },
+        {
+          "type": 5,
+          "score": 0.007442
+        },
+        {
+          "type": 7,
+          "score": 0.007365
+        },
+        {
+          "type": 4,
+          "score": 0.006868
+        },
+        {
+          "type": 6,
+          "score": 0.006374
+        },
+        {
+          "type": 8,
+          "score": 0.006303
+        },
+        {
+          "type": 10,
+          "score": 0.0053
+        },
+        {
+          "type": 11,
+          "score": 0.0053
+        }
+      ]
+    },
+    "pr:103": {
+      "id": "pr:103",
+      "label": "#103 Publish order events",
+      "from": 4,
+      "to": 6,
+      "touched": [
+        35,
+        8,
+        6,
+        18,
+        14
+      ],
+      "related": [
+        {
+          "type": 34,
+          "score": 0.05564,
+          "state": "NEWLY_USED",
+          "startedBy": [
+            35
+          ],
+          "stoppedBy": []
+        },
+        {
+          "type": 12,
+          "score": 0.01489,
+          "state": "USE_MOVED",
+          "startedBy": [
+            8
+          ],
+          "stoppedBy": [
+            6
+          ]
+        }
+      ],
+      "context": [
+        {
+          "type": 36,
+          "score": 0.03863
+        },
+        {
+          "type": 3,
+          "score": 0.02743
+        },
+        {
+          "type": 2,
+          "score": 0.02512
+        },
+        {
+          "type": 5,
+          "score": 0.02272
+        },
+        {
+          "type": 4,
+          "score": 0.02045
+        },
+        {
+          "type": 1,
+          "score": 0.01947
+        },
+        {
+          "type": 7,
+          "score": 0.01875
+        },
+        {
+          "type": 13,
+          "score": 0.01718
+        },
+        {
+          "type": 10,
+          "score": 0.01561
+        },
+        {
+          "type": 11,
+          "score": 0.01561
+        },
+        {
+          "type": 9,
+          "score": 0.01442
+        },
+        {
+          "type": 17,
+          "score": 0.01057
+        },
+        {
+          "type": 15,
+          "score": 0.01003
+        },
+        {
+          "type": 37,
+          "score": 0.009335
+        },
+        {
+          "type": 0,
+          "score": 0.007995
+        }
+      ]
+    },
+    "whole": {
+      "id": "whole",
+      "label": "Whole stack",
+      "from": 0,
+      "to": 6,
+      "touched": [
+        1,
+        19,
+        35,
+        33,
+        28,
+        31,
+        8,
+        6,
+        9,
+        18,
+        20,
+        24,
+        14
+      ],
+      "related": [
+        {
+          "type": 34,
+          "score": 0.03043,
+          "state": "NEWLY_USED",
+          "startedBy": [
+            35
+          ],
+          "stoppedBy": []
+        },
+        {
+          "type": 21,
+          "score": 0.02423,
+          "state": "NEWLY_USED",
+          "startedBy": [
+            33
+          ],
+          "stoppedBy": []
+        },
+        {
+          "type": 2,
+          "score": 0.02373,
+          "state": "NEWLY_USED",
+          "startedBy": [
+            1
+          ],
+          "stoppedBy": []
+        },
+        {
+          "type": 23,
+          "score": 0.02029,
+          "state": "REFACTOR_MOVE",
+          "startedBy": [
+            33
+          ],
+          "stoppedBy": [
+            9
+          ]
+        },
+        {
+          "type": 22,
+          "score": 0.01638,
+          "state": "REFACTOR_MOVE",
+          "startedBy": [
+            33
+          ],
+          "stoppedBy": [
+            9
+          ]
+        },
+        {
+          "type": 0,
+          "score": 0.01188,
+          "state": "NEWLY_USED",
+          "startedBy": [
+            1
+          ],
+          "stoppedBy": []
+        },
+        {
+          "type": 12,
+          "score": 0.009024,
+          "state": "USE_MOVED",
+          "startedBy": [
+            8
+          ],
+          "stoppedBy": [
+            6
+          ]
+        },
+        {
+          "type": 27,
+          "score": 0.007723,
+          "state": "NO_LONGER_USED",
+          "startedBy": [],
+          "stoppedBy": [
+            9
+          ]
+        }
+      ],
+      "context": [
+        {
+          "type": 36,
+          "score": 0.02139
+        },
+        {
+          "type": 3,
+          "score": 0.01939
+        },
+        {
+          "type": 5,
+          "score": 0.01646
+        },
+        {
+          "type": 25,
+          "score": 0.01495
+        },
+        {
+          "type": 4,
+          "score": 0.01471
+        },
+        {
+          "type": 7,
+          "score": 0.01438
+        },
+        {
+          "type": 26,
+          "score": 0.01272
+        },
+        {
+          "type": 29,
+          "score": 0.01146
+        },
+        {
+          "type": 10,
+          "score": 0.01136
+        },
+        {
+          "type": 11,
+          "score": 0.01136
+        },
+        {
+          "type": 13,
+          "score": 0.0106
+        },
+        {
+          "type": 15,
+          "score": 0.00689
+        },
+        {
+          "type": 17,
+          "score": 0.006841
+        },
+        {
+          "type": 37,
+          "score": 0.005758
+        },
+        {
+          "type": 16,
+          "score": 0.00575
+        }
+      ]
+    },
+    "c:1": {
+      "id": "c:1",
+      "label": "cf29031fb9 Add an order cache",
+      "from": 0,
+      "to": 1,
+      "touched": [
+        1,
+        18
+      ],
+      "related": [
+        {
+          "type": 2,
+          "score": 0.0443,
+          "state": "NEWLY_USED",
+          "startedBy": [
+            1
+          ],
+          "stoppedBy": []
+        },
+        {
+          "type": 0,
+          "score": 0.04024,
+          "state": "NEWLY_USED",
+          "startedBy": [
+            1
+          ],
+          "stoppedBy": []
+        }
+      ],
+      "context": [
+        {
+          "type": 3,
+          "score": 0.03022
+        },
+        {
+          "type": 4,
+          "score": 0.02668
+        },
+        {
+          "type": 5,
+          "score": 0.02623
+        },
+        {
+          "type": 6,
+          "score": 0.02617
+        },
+        {
+          "type": 7,
+          "score": 0.02583
+        },
+        {
+          "type": 8,
+          "score": 0.02387
+        },
+        {
+          "type": 9,
+          "score": 0.02025
+        },
+        {
+          "type": 10,
+          "score": 0.01957
+        },
+        {
+          "type": 11,
+          "score": 0.01957
+        },
+        {
+          "type": 12,
+          "score": 0.0113
+        },
+        {
+          "type": 13,
+          "score": 0.01057
+        },
+        {
+          "type": 14,
+          "score": 0.01018
+        },
+        {
+          "type": 15,
+          "score": 0.009704
+        },
+        {
+          "type": 16,
+          "score": 0.009164
+        },
+        {
+          "type": 17,
+          "score": 0.008121
+        }
+      ]
+    },
+    "c:2": {
+      "id": "c:2",
+      "label": "df58d95d1b Test the order cache",
+      "from": 1,
+      "to": 2,
+      "touched": [
+        19,
+        20
+      ],
+      "related": [],
+      "context": []
+    },
+    "c:3": {
+      "id": "c:3",
+      "label": "31b28b7338 Move the record codec to its own package",
+      "from": 2,
+      "to": 3,
+      "touched": [
+        31
+      ],
+      "related": [],
+      "context": [
+        {
+          "type": 9,
+          "score": 0.0642
+        },
+        {
+          "type": 21,
+          "score": 0.06168
+        },
+        {
+          "type": 22,
+          "score": 0.05057
+        },
+        {
+          "type": 23,
+          "score": 0.03859
+        },
+        {
+          "type": 24,
+          "score": 0.03704
+        },
+        {
+          "type": 25,
+          "score": 0.02945
+        },
+        {
+          "type": 26,
+          "score": 0.02635
+        },
+        {
+          "type": 27,
+          "score": 0.02523
+        },
+        {
+          "type": 28,
+          "score": 0.01813
+        },
+        {
+          "type": 29,
+          "score": 0.01792
+        },
+        {
+          "type": 18,
+          "score": 0.01544
+        },
+        {
+          "type": 2,
+          "score": 0.01339
+        },
+        {
+          "type": 30,
+          "score": 0.007735
+        },
+        {
+          "type": 3,
+          "score": 0.007207
+        },
+        {
+          "type": 1,
+          "score": 0.007205
+        }
+      ]
+    },
+    "c:4": {
+      "id": "c:4",
+      "label": "2715375cc6 Write records through a writer, and remove the compactor",
+      "from": 3,
+      "to": 4,
+      "touched": [
+        33,
+        28,
+        9,
+        24
+      ],
+      "related": [
+        {
+          "type": 21,
+          "score": 0.05057,
+          "state": "NEWLY_USED",
+          "startedBy": [
+            33
+          ],
+          "stoppedBy": []
+        },
+        {
+          "type": 23,
+          "score": 0.05014,
+          "state": "REFACTOR_MOVE",
+          "startedBy": [
+            33
+          ],
+          "stoppedBy": [
+            9
+          ]
+        },
+        {
+          "type": 22,
+          "score": 0.03276,
+          "state": "REFACTOR_MOVE",
+          "startedBy": [
+            33
+          ],
+          "stoppedBy": [
+            9
+          ]
+        },
+        {
+          "type": 27,
+          "score": 0.0209,
+          "state": "NO_LONGER_USED",
+          "startedBy": [],
+          "stoppedBy": [
+            9
+          ]
+        }
+      ],
+      "context": [
+        {
+          "type": 25,
+          "score": 0.03605
+        },
+        {
+          "type": 31,
+          "score": 0.03276
+        },
+        {
+          "type": 29,
+          "score": 0.02988
+        },
+        {
+          "type": 26,
+          "score": 0.02986
+        },
+        {
+          "type": 18,
+          "score": 0.01782
+        },
+        {
+          "type": 2,
+          "score": 0.01545
+        },
+        {
+          "type": 30,
+          "score": 0.0129
+        },
+        {
+          "type": 3,
+          "score": 0.008315
+        },
+        {
+          "type": 1,
+          "score": 0.008313
+        },
+        {
+          "type": 5,
+          "score": 0.007436
+        },
+        {
+          "type": 7,
+          "score": 0.007359
+        },
+        {
+          "type": 4,
+          "score": 0.006862
+        },
+        {
+          "type": 6,
+          "score": 0.006369
+        },
+        {
+          "type": 8,
+          "score": 0.006297
+        },
+        {
+          "type": 10,
+          "score": 0.005295
+        }
+      ]
+    },
+    "c:5": {
+      "id": "c:5",
+      "label": "6a52734547 Publish an event when an order is placed",
+      "from": 4,
+      "to": 5,
+      "touched": [
+        35,
+        8,
+        18,
+        14
+      ],
+      "related": [
+        {
+          "type": 34,
+          "score": 0.06626,
+          "state": "NEWLY_USED",
+          "startedBy": [
+            35
+          ],
+          "stoppedBy": []
+        }
+      ],
+      "context": [
+        {
+          "type": 36,
+          "score": 0.04567
+        },
+        {
+          "type": 5,
+          "score": 0.02501
+        },
+        {
+          "type": 2,
+          "score": 0.0247
+        },
+        {
+          "type": 13,
+          "score": 0.02147
+        },
+        {
+          "type": 3,
+          "score": 0.01968
+        },
+        {
+          "type": 1,
+          "score": 0.01929
+        },
+        {
+          "type": 6,
+          "score": 0.0181
+        },
+        {
+          "type": 4,
+          "score": 0.01799
+        },
+        {
+          "type": 7,
+          "score": 0.0165
+        },
+        {
+          "type": 9,
+          "score": 0.01429
+        },
+        {
+          "type": 10,
+          "score": 0.01286
+        },
+        {
+          "type": 11,
+          "score": 0.01286
+        },
+        {
+          "type": 17,
+          "score": 0.01275
+        },
+        {
+          "type": 37,
+          "score": 0.01166
+        },
+        {
+          "type": 15,
+          "score": 0.01155
+        }
+      ]
+    },
+    "c:6": {
+      "id": "c:6",
+      "label": "4786b9ff01 Reserve stock in the handler",
+      "from": 5,
+      "to": 6,
+      "touched": [
+        8,
+        6
+      ],
+      "related": [
+        {
+          "type": 12,
+          "score": 0.02775,
+          "state": "USE_MOVED",
+          "startedBy": [
+            8
+          ],
+          "stoppedBy": [
+            6
+          ]
+        }
+      ],
+      "context": [
+        {
+          "type": 18,
+          "score": 0.05177
+        },
+        {
+          "type": 3,
+          "score": 0.03749
+        },
+        {
+          "type": 13,
+          "score": 0.03122
+        },
+        {
+          "type": 5,
+          "score": 0.03093
+        },
+        {
+          "type": 2,
+          "score": 0.0306
+        },
+        {
+          "type": 4,
+          "score": 0.02246
+        },
+        {
+          "type": 7,
+          "score": 0.02177
+        },
+        {
+          "type": 1,
+          "score": 0.01933
+        },
+        {
+          "type": 10,
+          "score": 0.01884
+        },
+        {
+          "type": 11,
+          "score": 0.01884
+        },
+        {
+          "type": 17,
+          "score": 0.01783
+        },
+        {
+          "type": 37,
+          "score": 0.01696
+        },
+        {
+          "type": 15,
+          "score": 0.01523
+        },
+        {
+          "type": 14,
+          "score": 0.01489
+        },
+        {
+          "type": 9,
+          "score": 0.01396
+        }
+      ]
+    }
+  },
+  "stats": {
+    "typesInIndex": 39,
+    "edgesInIndex": 74,
+    "filesParsed": 0,
+    "filesFromCache": 51,
+    "indexMillis": 5652
+  }
+}

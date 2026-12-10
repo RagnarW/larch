@@ -5,6 +5,7 @@
 use crate::{Snapshot, Type};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 /// A member of a type that other types can see: a method, a constructor, a field, an enum constant.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,8 +24,9 @@ pub struct Member {
 pub struct Shape {
     /// The ID of the file content. The same blob gives no change.
     pub blob: String,
-    /// The members that other types can see, by a key that the analyser chooses (unique in the type).
-    pub members: BTreeMap<String, Member>,
+    /// The members that other types can see, by a key that the analyser chooses (unique in the type). Shared
+    /// between the snapshots that hold the same file.
+    pub members: Arc<BTreeMap<String, Member>>,
     /// Changes when the code of the type changes, but not its comments or its formatting.
     pub body: String,
 }
@@ -52,12 +54,15 @@ pub struct Change {
     pub members: Vec<String>,
     /// For `Sig`: an abstract member or the kind of the type changed.
     pub abstract_changed: bool,
+    /// The type is test code (the old type for `Removed`, else the new type).
+    pub test: bool,
 }
 
 impl Change {
-    fn new(fqn: &str, kind: ChangeKind, moved_from: Option<&str>) -> Self {
+    fn new(ty: &Type, kind: ChangeKind, moved_from: Option<&str>) -> Self {
         Self {
-            fqn: fqn.to_string(),
+            fqn: ty.fqn.clone(),
+            test: ty.test,
             kind,
             moved_from: moved_from.map(str::to_string),
             members: Vec::new(),
@@ -106,7 +111,7 @@ pub fn diff(a: &Snapshot, b: &Snapshot, renames: &BTreeMap<String, String>) -> V
             Some(ta) => {
                 let list = removed.get_mut(simple_name(&ta.fqn)).expect("a removed type is in its list");
                 list.retain(|t| t.fqn != ta.fqn);
-                changes.push(Change::new(&tb.fqn, ChangeKind::Moved, Some(&ta.fqn)));
+                changes.push(Change::new(tb, ChangeKind::Moved, Some(&ta.fqn)));
             }
             None => not_matched.push(tb),
         }
@@ -122,13 +127,13 @@ pub fn diff(a: &Snapshot, b: &Snapshot, renames: &BTreeMap<String, String>) -> V
         match removed.get_mut(name) {
             Some(list) if list.len() == 1 && added_names[name] == 1 => {
                 let ta = list.remove(0);
-                changes.push(Change::new(&tb.fqn, ChangeKind::Moved, Some(&ta.fqn)));
+                changes.push(Change::new(tb, ChangeKind::Moved, Some(&ta.fqn)));
             }
-            _ => changes.push(Change::new(&tb.fqn, ChangeKind::Added, None)),
+            _ => changes.push(Change::new(tb, ChangeKind::Added, None)),
         }
     }
     for ta in removed.values().flatten() {
-        changes.push(Change::new(&ta.fqn, ChangeKind::Removed, None));
+        changes.push(Change::new(ta, ChangeKind::Removed, None));
     }
     changes.sort_by(|x, y| (x.kind, &x.fqn).cmp(&(y.kind, &y.fqn)));
     changes
@@ -139,24 +144,24 @@ fn compare(ta: &Type, tb: &Type) -> Option<Change> {
     let (sa, sb) = (&ta.shape, &tb.shape);
     let mut names = BTreeSet::new();
     let mut abstract_changed = false;
-    for (key, ma) in &sa.members {
+    for (key, ma) in sa.members.iter() {
         if sb.members.get(key).is_none_or(|mb| mb.fingerprint != ma.fingerprint) {
             names.insert(ma.name.clone());
             abstract_changed |= ma.is_abstract;
         }
     }
     let members_added = sb.members.keys().any(|k| !sa.members.contains_key(k));
-    for (key, mb) in &sb.members {
+    for (key, mb) in sb.members.iter() {
         abstract_changed |= mb.is_abstract && !sa.members.get(key).is_some_and(|ma| ma.is_abstract);
     }
     let kind_changed = ta.kind != tb.kind;
     if !names.is_empty() || members_added || abstract_changed || kind_changed {
-        let mut change = Change::new(&tb.fqn, ChangeKind::Sig, None);
+        let mut change = Change::new(tb, ChangeKind::Sig, None);
         change.members = names.into_iter().collect();
         change.abstract_changed = abstract_changed || kind_changed;
         return Some(change);
     }
-    (sa.body != sb.body).then(|| Change::new(&tb.fqn, ChangeKind::Body, None))
+    (sa.body != sb.body).then(|| Change::new(tb, ChangeKind::Body, None))
 }
 
 fn simple_name(fqn: &str) -> &str {
@@ -217,7 +222,7 @@ mod tests {
                 path: path.to_string(),
                 module: "m".into(),
                 test: false,
-                shape: Shape { blob: blob.to_string(), members, body: body.to_string() },
+                shape: Shape { blob: blob.to_string(), members: Arc::new(members), body: body.to_string() },
             };
             s.types.insert(fqn.to_string(), ty);
         }

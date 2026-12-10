@@ -13,7 +13,7 @@ license = "Apache-2.0"
 larch-core = { path = "crates/larch-core" }
 larch-java = { path = "crates/larch-java" }
 clap = { version = "4.6", features = ["derive"] }
-serde = { version = "1.0", features = ["derive"] }
+serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
 tree-sitter = "0.27"
 tree-sitter-java = { package = "larch-tree-sitter-java", path = "vendor/tree-sitter-java" }

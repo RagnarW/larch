@@ -28,6 +28,42 @@ impl Git {
         Ok(output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string()))
     }
 
+    /// Runs git and gives its output, or an error with its message.
+    fn run(&self, args: &[&str]) -> Result<String, Error> {
+        let output = self.command().args(args).output()?;
+        if !output.status.success() {
+            let message = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("git {} failed: {}", args.join(" "), message.trim()).into());
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    pub fn merge_base(&self, a: &str, b: &str) -> Result<String, Error> {
+        Ok(self.run(&["merge-base", a, b])?.trim().to_string())
+    }
+
+    pub fn is_ancestor(&self, ancestor: &str, descendant: &str) -> Result<bool, Error> {
+        Ok(self.command().args(["merge-base", "--is-ancestor", ancestor, descendant]).status()?.success())
+    }
+
+    /// The commits on the first-parent chain from `from` (not included) to `to` (included), oldest first.
+    pub fn first_parent_chain(&self, from: &str, to: &str) -> Result<Vec<String>, Error> {
+        let out = self.run(&["rev-list", "--first-parent", "--reverse", &format!("{from}..{to}")])?;
+        Ok(out.lines().filter(|l| !l.is_empty()).map(str::to_string).collect())
+    }
+
+    pub fn parents(&self, commit: &str) -> Result<Vec<String>, Error> {
+        let out = self.run(&["rev-list", "--parents", "-n", "1", commit])?;
+        Ok(out.split_whitespace().skip(1).map(str::to_string).collect())
+    }
+
+    /// The subject and the body of a commit message, each without white space at the ends.
+    pub fn message(&self, commit: &str) -> Result<(String, String), Error> {
+        let out = self.run(&["log", "-1", "--format=%s%x00%b", commit])?;
+        let (subject, body) = out.split_once('\0').unwrap_or((&out, ""));
+        Ok((subject.trim().to_string(), body.trim().to_string()))
+    }
+
     /// All files of a commit.
     pub fn files(&self, commit: &str) -> Result<Vec<SourceFile>, Error> {
         let output = self.command().args(["ls-tree", "-r", "-z", "--full-tree", commit]).output()?;

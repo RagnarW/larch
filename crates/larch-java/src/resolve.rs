@@ -5,6 +5,7 @@ use crate::paths::source_path;
 use larch_core::kind::{BODY, CREATES};
 use larch_core::{Shape, Type};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 /// Source FQN → target FQN → edge kinds.
 pub type Edges = BTreeMap<String, BTreeMap<String, u8>>;
@@ -16,11 +17,12 @@ struct Owner<'a> {
 }
 
 /// The types and edges of the files of one commit, by path.
-pub fn resolve(files: &BTreeMap<String, FileFacts>) -> (BTreeMap<String, Type>, Edges) {
+pub fn resolve(files: &BTreeMap<String, Arc<FileFacts>>) -> (BTreeMap<String, Type>, Edges) {
     let mut types: BTreeMap<String, Type> = BTreeMap::new();
     let mut owners: HashMap<String, Owner> = HashMap::new();
     // In path order. For an FQN that two files declare, the first wins, but main code wins over test code.
     for (path, file) in files {
+        let file: &FileFacts = file;
         let Some((module, test)) = source_path(path) else { continue };
         for facts in &file.types {
             let fqn =

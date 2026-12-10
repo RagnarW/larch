@@ -5,8 +5,8 @@ Larch shows the changes of a branch or a stack of pull requests as an architectu
 ## Steps
 
 1. **`larch facts`**: the types and the class-to-class edges of one commit of a Java repository. Done.
-2. **`larch changes`**, then `larch index`: the change events between two commits, then the positions, change
-   events and selections of a stack. `larch changes` is done; `larch index` is next.
+2. **`larch changes`**, then **`larch index`**: the change events between two commits, then the timeline of a stack
+   of pull requests (positions, change events, edge intervals, selections). Done, without flows and proposals.
 3. `larch serve` with a static timeline, and the UI.
 4. Live mode, flows, proposals, the plugin.
 5. The incremental model: a graph that updates in place, and delta events to the UI.
@@ -63,7 +63,7 @@ result.
 
 For change events the analyser also gives, for each type, a shape (a field of the type, not in the JSON): the
 blob of its file, the members that other types can see (each with a name and a fingerprint of its signature), and
-a fingerprint of its code. The core compares shapes; it does not know the language. See "Step 2".
+a fingerprint of its code. The core compares shapes; it does not know the language. See "Step 2a".
 
 ### Java rules
 
@@ -136,7 +136,7 @@ qualified type, `final` in a type pattern, several underscores in a number liter
 such syntax would give no types. Larch therefore uses a patched copy of the grammar in `vendor/tree-sitter-java/`
 (MIT license). Its README lists the changes and how to regenerate the parser. The fixes can go upstream later.
 
-## Step 2: `larch changes`
+## Step 2a: `larch changes`
 
 ```
 larch changes --repo DIR --from REV --to REV
@@ -193,3 +193,54 @@ The core (`larch_core::changes::diff`) finds them from the snapshots of two comm
 - **The change corpus** (`tests/changes/`): one case for each kind of change, with the files before and after and
   the expected events. The format is in its README. `cargo test` runs it against the binary.
 - **Large repositories:** `changes` on many commit pairs of a large Java repository finds what small cases miss.
+
+## Step 2b: `larch index`
+
+```
+larch index --repo DIR --fixture FILE --out FILE
+```
+
+The fixture file holds the stack: `repo` (`owner/name`), `baseOid`, and `prs`, bottom first, each with `number`,
+`title`, `headRefName`, `headRefOid`, `baseRefName`, `baseRefOid` and `body`. The commits must be in the repository.
+`larch index` writes the timeline as JSON. Fields that are null are left out; empty lists stay.
+
+### The timeline format
+
+- `key`: the repository, the base commit (position 0), the pull request numbers and their head commits.
+- `prs`: one entry for each pull request, with its first and last position, its segment base (the merge base with
+  the head of the pull request below), `linear` (it holds that head), and its number of merge commits.
+- `positions`: position 0 is the first parent of the first commit of the bottom pull request. Then the commits of
+  each pull request, oldest first, on the first-parent chain from its segment base to its head. A pull request that
+  does not hold the head of the one below starts with one more position, at the first parent of its first commit
+  (`breakBefore`). The last commit of each pull request has `prBoundary`.
+- `changes`: the change events of each step from position `pos - 1` to `pos`. For a merge commit only the changes
+  that the merge made itself count: a type whose file is the same as on another parent came in with the merge.
+- `edges`: each edge with a touched type at one end (a type in any change event, also the old name of a move),
+  with its intervals `[from, to)` and its kind bits. No `to`: the edge exists at the end.
+- `selections`: `c:N` (the step into position N), `pr:N` (from the segment base to the head of the pull request),
+  and `whole` (from the merge base of the bottom base and the top, to the top). Each has `touched` (the types of its
+  change events), `related` and `context`.
+- `types`: each type that a change, an edge or a selection names. Its kind, module and test flag come from the first
+  graph that names it.
+- `stats`: the types and edges at the top position, the files parsed and read from the cache, and the time.
+- Not yet: `flows`, `proposal`, `proposals` and `sync`.
+
+### Context and related types
+
+- **The ranking graph:** the production types of the end of the selection, without direction. The weight of an edge
+  comes from its strongest kind: `extends` or `implements` 1.0, `field` 0.7, `signature` 0.5, else 0.3.
+- **The score:** personalized PageRank from the seeds (the changed production types that were not removed), with
+  restart 0.15 and 40 steps, divided by the square root of the weighted degree, rounded to 4 significant digits.
+- **Related types:** unchanged production types that a touched type starts or stops to use. A removed user does
+  not count as a stop. The state: `NEWLY_USED`, `NO_LONGER_USED`, or for both, `REFACTOR_MOVE` when each user that
+  stopped has a user that started in the same package, or that it uses directly or through one touched type, else
+  `USE_MOVED`.
+- **Context:** the 15 types with the best scores (then by FQN), without the touched and the related types.
+
+### Tests
+
+- **The shop fixture** (`tests/timeline/`): a git bundle of a made-up repository with a stack of three pull
+  requests, the stack file, and the expected timeline. The test clones the bundle, runs `larch index`, and
+  compares both after a normalisation: type ids become FQNs, positions become SHAs, lists whose order means nothing
+  become objects, and the fields that change between runs go. Scores may differ by 0.1 %.
+- **Large repositories:** the timeline of a real stack, compared in the same way with an expected file.

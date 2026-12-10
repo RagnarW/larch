@@ -1,0 +1,43 @@
+{
+  "repo": "example/shop",
+  "baseOid": "6f19af9015cf190f778f371bdb0a0d64cdff794b",
+  "history": {
+    "since": "2026-01-01T00:00:00Z",
+    "until": "6f19af9015cf190f778f371bdb0a0d64cdff794b"
+  },
+  "prs": [
+    {
+      "number": 101,
+      "title": "Add an order cache",
+      "headRefName": "feat/order-cache",
+      "headRefOid": "df58d95d1b5d602774c9fc090164a1df163bd42a",
+      "baseRefName": "dev",
+      "baseRefOid": "6f19af9015cf190f778f371bdb0a0d64cdff794b",
+      "state": "OPEN",
+      "isCrossRepository": false,
+      "body": "Keep placed orders in a cache, so that a read does not go to the store."
+    },
+    {
+      "number": 102,
+      "title": "Move the codec and write through a writer",
+      "headRefName": "feat/codec",
+      "headRefOid": "2715375cc69b5a1843de28c37c2166eeeaefe325",
+      "baseRefName": "feat/order-cache",
+      "baseRefOid": "df58d95d1b5d602774c9fc090164a1df163bd42a",
+      "state": "OPEN",
+      "isCrossRepository": false,
+      "body": "The codec gets its own package. Records are written through one writer. The compactor is not used."
+    },
+    {
+      "number": 103,
+      "title": "Publish order events",
+      "headRefName": "feat/order-events",
+      "headRefOid": "4786b9ff01153b19b8d4093c7d0bcdd2f5ad44b2",
+      "baseRefName": "feat/codec",
+      "baseRefOid": "2715375cc69b5a1843de28c37c2166eeeaefe325",
+      "state": "OPEN",
+      "isCrossRepository": false,
+      "body": "The order service publishes an event when an order is placed. The handler reserves stock."
+    }
+  ]
+}
