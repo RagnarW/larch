@@ -28,6 +28,18 @@ impl Git {
         Ok(output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string()))
     }
 
+    /// The URL of the remote `origin`.
+    pub fn origin_url(&self) -> Result<String, Error> {
+        Ok(self.run(&["remote", "get-url", "origin"])?.trim().to_string())
+    }
+
+    /// Fetches branches from `origin`.
+    pub fn fetch(&self, branches: &[&str]) -> Result<(), Error> {
+        let mut args = vec!["fetch", "-q", "origin"];
+        args.extend(branches);
+        self.run(&args).map(|_| ())
+    }
+
     /// Runs git and gives its output, or an error with its message.
     fn run(&self, args: &[&str]) -> Result<String, Error> {
         let output = self.command().args(args).output()?;

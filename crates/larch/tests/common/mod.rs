@@ -1,4 +1,6 @@
 //! Helpers for the black-box tests: the path rule of the cases, git with a fixed identity, and the case files.
+// Each test file compiles this module on its own and uses only some of the helpers.
+#![allow(dead_code)]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

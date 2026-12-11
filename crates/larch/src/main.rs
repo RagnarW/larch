@@ -1,5 +1,6 @@
 mod cache;
 mod git;
+mod github;
 mod index;
 mod serve;
 
@@ -42,13 +43,17 @@ enum Command {
         to: String,
     },
     /// Write the timeline of a stack of pull requests, as JSON.
+    #[command(group = clap::ArgGroup::new("stack").required(true).args(["pr", "fixture"]))]
     Index {
-        /// The git repository.
+        /// The git repository. Its remote `origin` is on GitHub.
         #[arg(long, default_value = ".")]
         repo: PathBuf,
-        /// The stack: a file with the repository name and the pull requests, bottom first.
+        /// A pull request: the stack is the open pull requests above and below it, from `gh`.
         #[arg(long)]
-        fixture: PathBuf,
+        pr: Option<u32>,
+        /// The stack in a file instead: the repository name and the pull requests, bottom first.
+        #[arg(long)]
+        fixture: Option<PathBuf>,
         /// The timeline file.
         #[arg(long, default_value = "timeline.json")]
         out: PathBuf,
@@ -71,8 +76,13 @@ fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Command::Facts { repo, at } => facts(&repo, &at),
         Command::Changes { repo, from, to } => changes(&repo, &from, &to),
-        Command::Index { repo, fixture, out } => {
-            with_cache(|cache| index::index(&repo, &fixture, &out, cache)).map(|()| ExitCode::SUCCESS)
+        Command::Index { repo, pr, fixture, out } => {
+            let source = match (pr, &fixture) {
+                (Some(n), _) => index::Source::Pr(n),
+                (None, Some(file)) => index::Source::Fixture(file),
+                (None, None) => unreachable!("clap requires --pr or --fixture"),
+            };
+            with_cache(|cache| index::index(&repo, source, &out, cache)).map(|()| ExitCode::SUCCESS)
         }
         Command::Serve { timeline, port, no_open } => serve::run(&timeline, port, !no_open).map(|()| ExitCode::SUCCESS),
     };

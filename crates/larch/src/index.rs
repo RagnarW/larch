@@ -1,6 +1,7 @@
-//! `larch index`: the timeline of a stack of pull requests, from a fixture file.
+//! `larch index`: the timeline of a stack of pull requests, from GitHub or from a fixture file.
 
 use crate::git::Git;
+use crate::github;
 use larch_core::timeline::{self, History, Pr};
 use larch_core::{Analyser, Cache, Error, Snapshot};
 use larch_java::JavaAnalyser;
@@ -63,19 +64,53 @@ impl History for GitHistory<'_> {
     }
 }
 
-/// Builds the timeline of the stack in `fixture` and writes it to `out` as JSON.
-pub fn index(repo: &Path, fixture: &Path, out: &Path, cache: &dyn Cache) -> Result<(), Error> {
+/// Where the stack comes from.
+pub enum Source<'a> {
+    /// The open pull requests on GitHub: the stack that holds this one.
+    Pr(u32),
+    /// A fixture file.
+    Fixture(&'a Path),
+}
+
+/// The stack of a pull request on GitHub: the repository comes from the URL of `origin`. Heads and the bottom base
+/// that the clone lacks are fetched from `origin`.
+fn from_github(git: &Git, start: u32, warnings: &mut Vec<String>) -> Result<Fixture, Error> {
+    let url = git.origin_url()?;
+    let repo = github::slug(&url).ok_or_else(|| format!("origin is not a GitHub repository: {url}"))?;
+    let open = github::list_open(&repo, true)?;
+    let prs = github::stack(&open, start, &repo, warnings)?;
+    let has = |sha: &str| git.resolve(sha).is_ok_and(|c| c.is_some());
+    let mut fetch: Vec<&str> = Vec::new();
+    let lacking = prs.iter().filter(|p| !has(&p.head_ref_oid)).map(|p| p.head_ref_name.as_str());
+    let base = (!has(&prs[0].base_ref_oid)).then_some(prs[0].base_ref_name.as_str());
+    for branch in lacking.chain(base) {
+        if !fetch.contains(&branch) {
+            fetch.push(branch);
+        }
+    }
+    if !fetch.is_empty() {
+        git.fetch(&fetch)?;
+    }
+    Ok(Fixture { repo, base_oid: prs[0].base_ref_oid.clone(), prs })
+}
+
+/// Builds the timeline of a stack and writes it to `out` as JSON.
+pub fn index(repo: &Path, source: Source, out: &Path, cache: &dyn Cache) -> Result<(), Error> {
     let started = Instant::now();
-    let fixture: Fixture = serde_json::from_str(&std::fs::read_to_string(fixture)?)?;
     let git = Git::new(repo);
+    let mut warnings = Vec::new();
+    let fixture: Fixture = match source {
+        Source::Pr(n) => from_github(&git, n, &mut warnings)?,
+        Source::Fixture(file) => serde_json::from_str(&std::fs::read_to_string(file)?)?,
+    };
     let mut wanted: Vec<&str> = vec![&fixture.base_oid];
     wanted.extend(fixture.prs.iter().map(|p| p.head_ref_oid.as_str()));
     let missing: Vec<&str> = wanted.into_iter().filter(|sha| !git.resolve(sha).is_ok_and(|c| c.is_some())).collect();
     if !missing.is_empty() {
-        return Err(format!("the repository {} lacks fixture commits: {}", repo.display(), missing.join(", ")).into());
+        return Err(format!("the repository {} lacks the commits {}", repo.display(), missing.join(", ")).into());
     }
     let mut history = GitHistory { git, cache, analyser: JavaAnalyser::default() };
-    let mut data = timeline::build(&mut history, &fixture.repo, &fixture.prs, Vec::new(), now())?;
+    let mut data = timeline::build(&mut history, &fixture.repo, &fixture.prs, warnings, now())?;
     data.stats.index_millis = started.elapsed().as_millis() as u64;
     data.stats.files_parsed = history.analyser.parsed.load(Ordering::Relaxed);
     data.stats.files_from_cache = history.analyser.from_cache.load(Ordering::Relaxed);

@@ -8,7 +8,13 @@ Larch shows the changes of a branch or a stack of pull requests as an architectu
 2. **`larch changes`**, then **`larch index`**: the change events between two commits, then the timeline of a stack
    of pull requests (positions, change events, edge intervals, selections). Done, without flows and proposals.
 3. **`larch serve`** with a static timeline, and the UI. Done.
-4. Live mode, flows, proposals, the plugin.
+4. Live mode, flows, proposals, the plugin, in parts:
+   - 4a. **`larch index --pr`**: the stack of a pull request from GitHub, through `gh`. Done.
+   - 4b. `larch serve --repo`: live mode. The commits that are not pushed, snapshots of the working tree, the live
+     API, and a server file for each working tree.
+   - 4c. Flows: hand-written descriptions of how something works, step by step, with the classes of each step.
+   - 4d. Proposals: a planned architecture change, kept in versions, and compared with the code.
+   - 4e. The launcher and the plugin for coding agents.
 5. The incremental model: a graph that updates in place, and delta events to the UI.
 
 Each step ends when its tests pass. The tests come before the code.
@@ -319,3 +325,32 @@ the size of the change; a click opens or closes a module or a package.
   Run them with `npm run smoke` in `ui/`, after `npm run build` and `cargo build --release`. Chromium comes from
   `npx playwright install chromium`, once.
 - Not yet: the live API (`/api/status`, `/api/events`), flows and proposals. They come with step 4.
+
+## Step 4a: `larch index --pr`
+
+```
+larch index --repo DIR --pr N [--out FILE]
+```
+
+The repository name comes from the URL of the remote `origin` (`https://github.com/owner/name.git`,
+`git@github.com:owner/name.git`, or any URL with `github.com/owner/name`). One call,
+`gh pr list -R owner/name --state open --limit 5000 --json ...,body`, gives all open pull requests with their
+descriptions. The stack is found from them with no more calls:
+
+- From pull request N it walks down while the base branch is the head branch of another open pull request, and up
+  while another open pull request has the head branch as its base.
+- Pull requests from forks are left out: their branch names belong to another repository.
+- Of two candidates it takes the first that `gh` lists and adds a warning to the timeline: "PR #1 has 2 PRs stacked
+  on it (siblings); following #5", or "More than one open PR has head branch a; using #1".
+- A pull request that is not open, a cycle, and a failing `gh` stop the index with a message.
+
+Heads that the clone lacks, and the base of the bottom pull request, are fetched from `origin` by branch name. Then
+the index is the same as with a fixture file.
+
+### Tests
+
+- Unit tests of the URL rule and of the walk: down and up from any pull request, siblings, forks, two heads with one
+  name, a pull request that is not open, a cycle.
+- A black-box test (`crates/larch/tests/github.rs`) builds an origin whose path holds `github.com/o/shop`, a clone that
+  lacks the head of the top pull request, and a fake `gh` first on the PATH. It checks the stack, the descriptions,
+  the links, the fetch, and the message of a failing `gh`.

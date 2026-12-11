@@ -11,7 +11,8 @@ Status: early. Four commands work:
 - `larch facts --repo DIR --at REV` prints the types and the class-to-class edges of one commit.
 - `larch changes --repo DIR --from REV --to REV` prints the change events between two commits: each type added,
   removed, moved, or changed in its signature or its code.
-- `larch index --repo DIR --fixture FILE --out FILE` writes the timeline of a stack of pull requests: its
+- `larch index --repo DIR --pr N --out FILE` writes the timeline of the stack of pull requests that holds pull
+  request N on GitHub (through `gh`; `--fixture FILE` takes the stack from a file instead): its
   positions, change events, edge intervals, and the types that each step, pull request and the whole stack touch,
   with the types near them.
 - `larch serve --timeline FILE` serves a timeline and the UI on 127.0.0.1 and opens it in the browser: the map of
