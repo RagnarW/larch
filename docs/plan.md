@@ -334,8 +334,8 @@ larch index --repo DIR --pr N [--out FILE]
 
 The repository name comes from the URL of the remote `origin`: `https://github.com/owner/name.git`,
 `ssh://git@github.com[:port]/owner/name.git`, `git@github.com:owner/name.git`, or a local path that ends in
-`github.com/owner/name.git` (tests use such a path in place of GitHub). The host must be `github.com` or
-`www.github.com`, in any case; any other host stops the index with a message. One call,
+`github.com/owner/name.git` (tests use such a path in place of GitHub). The host must be `github.com`,
+`www.github.com` or `ssh.github.com`, in any case; any other host stops the index with a message. One call,
 `gh pr list -R owner/name --state open --limit 5000 --json ...,body`, gives all open pull requests with their
 descriptions. The stack is found from them with no more calls:
 
@@ -343,10 +343,15 @@ descriptions. The stack is found from them with no more calls:
   while another open pull request has the head branch as its base.
 - Pull requests from forks are left out: their branch names belong to another repository. When N itself is from a
   fork, the index stops with a message.
-- The walk does not go through the default branch of `origin`. Example: an open pull request from `main` into a
-  release branch is not part of the stacks on `main`. The default branch comes from `origin/HEAD`, which `git clone`
-  sets. When it is absent, `git ls-remote --symref origin HEAD` gives it. When neither gives it, the walk has no such
-  stop.
+- The walk does not go through a stop branch: the default branch or a protected branch. Examples: an open pull
+  request from `main` into a release branch, or one that merges a release branch back into `main`, is not part of the
+  stacks on those branches.
+  - The default branch comes from `origin/HEAD`, which `git clone` sets. When the clone lacks it,
+    `gh api --jq .default_branch repos/owner/name` gives it.
+  - The protected branches come from
+    `gh api --paginate --jq .[].name repos/owner/name/branches?protected=true&per_page=100`.
+  - So an index makes two or three `gh` calls. Neither stop-branch call goes to `origin` through git, so none asks
+    for a password. A failing call stops the index with its message.
 - Of two candidates it takes the first that `gh` lists and adds a warning to the timeline: "PR #1 has 2 PRs stacked
   on it (siblings); following #5", or "More than one open PR has head branch a; using #1".
 - A pull request that is not open, a cycle, and a failing `gh` stop the index with a message.
@@ -359,9 +364,10 @@ its commit, are fetched from `origin`. Branch names come from GitHub, so each on
 
 - Unit tests of the URL rule (the accepted forms, and hosts that only look like GitHub) and of the walk: down and up
   from any pull request, siblings, forks, N from a fork, two heads with one name, a pull request that is not open, a
-  cycle on the walk down and on the walk up, and the stop at the default branch.
+  cycle on the walk down and on the walk up, and the stop at a stop branch on both walks.
 - A black-box test (`crates/larch/tests/github.rs`) builds an origin whose path holds `github.com/o/shop`, a clone that
   lacks the heads of the two top pull requests, and a fake `gh` first on the PATH. The top head is named `--depth=1`,
   and an open pull request goes from `main` into a release branch. It checks the stack, the descriptions, the links,
   the fetch (the clone stays whole, not shallow), the message for N from a fork, and the message of a failing `gh`.
-  The clone is of an empty origin, so it has no `origin/HEAD`: the default branch comes from `ls-remote`.
+  The clone is of an empty origin, so at first it has no `origin/HEAD`, and `gh` gives the default branch. Then
+  `origin/HEAD` is set and `gh` has no answer for it. A protected branch in the middle of the stack cuts it.

@@ -1,7 +1,8 @@
 //! Black-box test of `larch index --pr`: a repository whose origin path holds `github.com/o/shop`, a fake `gh` first
 //! on the PATH, and the binary. The clone lacks the heads of the two top pull requests, so the index must fetch them.
 //! The top head has a name that git would read as an option. An open pull request from `main` into a release branch
-//! must not join the stack.
+//! must not join the stack, and the search stops at a protected branch. The default branch comes from gh while the
+//! clone lacks `origin/HEAD`, and from `origin/HEAD` after that.
 #![cfg(unix)]
 
 mod common;
@@ -78,10 +79,14 @@ fn index_pr_finds_the_stack_on_github_and_fetches_what_the_clone_lacks() {
     std::fs::write(
         &gh,
         "#!/bin/sh\n\
-         # A fake gh: the one call that discovery makes prints prs.json; GH_FAIL makes it fail.\n\
+         # A fake gh: the list prints prs.json, the protected branches are in protected (else none), the default\n\
+         # branch is in default (else the call fails). GH_FAIL makes all calls fail.\n\
          [ -n \"$GH_FAIL\" ] && { echo 'gh: no network' >&2; exit 1; }\n\
+         dir=$(dirname \"$0\")\n\
          case \"$*\" in\n\
-         \"pr list -R o/shop --state open --limit 5000 --json \"*body) cat \"$(dirname \"$0\")/prs.json\" ;;\n\
+         \"pr list -R o/shop --state open --limit 5000 --json \"*body) cat \"$dir/prs.json\" ;;\n\
+         \"api --paginate --jq .[].name repos/o/shop/branches?protected=true&per_page=100\") cat \"$dir/protected\" 2>/dev/null; exit 0 ;;\n\
+         \"api --jq .default_branch repos/o/shop\") cat \"$dir/default\" ;;\n\
          *) echo \"fake gh: unexpected call: $*\" >&2; exit 1 ;;\n\
          esac\n",
     )
@@ -103,15 +108,19 @@ fn index_pr_finds_the_stack_on_github_and_fetches_what_the_clone_lacks() {
     assert!(!failed.status.success());
     assert!(String::from_utf8_lossy(&failed.stderr).contains("gh: no network"));
 
+    // The clone of an empty origin has no origin/HEAD: gh gives the default branch.
+    std::fs::write(bin.join("default"), "main\n").expect("the default branch is written");
+
     let fork = index("9", false);
     assert!(!fork.status.success());
     assert!(String::from_utf8_lossy(&fork.stderr).contains("PR #9 is from a fork: its branches are not in o/shop"));
 
+    let timeline = || -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(root.path().join("t.json")).expect("the timeline")).expect("JSON")
+    };
     let done = index("1", false);
     assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
-    let t: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(root.path().join("t.json")).expect("the timeline"))
-            .expect("JSON");
+    let t = timeline();
     assert_eq!(t["key"]["repo"], "o/shop");
     assert_eq!(t["key"]["prs"], serde_json::json!([1, 2, 3]));
     assert_eq!(t["key"]["headOids"], serde_json::json!([head("feat/a"), head("feat/b"), head("--depth=1")]));
@@ -123,4 +132,18 @@ fn index_pr_finds_the_stack_on_github_and_fetches_what_the_clone_lacks() {
     assert_eq!(subjects, ["Base", "Add a cache", "Add an index", "Add stats"]);
     assert_eq!(out(&work, &["cat-file", "-t", &head("--depth=1")]), "commit", "the head of #3 was fetched");
     assert_eq!(out(&work, &["rev-parse", "--is-shallow-repository"]), "false", "the branch name was not an option");
+
+    // With feat/b protected, the stack of #3 is #3 alone.
+    std::fs::write(bin.join("protected"), "feat/b\n").expect("the protected branches are written");
+    let done = index("3", false);
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    assert_eq!(timeline()["key"]["prs"], serde_json::json!([3]));
+    std::fs::remove_file(bin.join("protected")).expect("no protected branches");
+
+    // With origin/HEAD, gh is not asked for the default branch.
+    std::fs::remove_file(bin.join("default")).expect("gh has no default branch");
+    git(&work, &["remote", "set-head", "origin", "main"]);
+    let done = index("1", false);
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    assert_eq!(timeline()["key"]["prs"], serde_json::json!([1, 2, 3]));
 }

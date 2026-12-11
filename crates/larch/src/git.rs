@@ -33,19 +33,13 @@ impl Git {
         Ok(self.run(&["remote", "get-url", "origin"])?.trim().to_string())
     }
 
-    /// The default branch of `origin`: from `refs/remotes/origin/HEAD`, which `git clone` sets, else from `origin`
-    /// itself (a clone of an empty repository, or a remote added by hand). `None` when neither knows it.
+    /// The default branch of `origin` from `refs/remotes/origin/HEAD`, which `git clone` sets. `None` when the clone
+    /// lacks it.
     pub fn default_branch(&self) -> Option<String> {
-        let local = self.command().args(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]).output().ok()?;
-        let local = String::from_utf8_lossy(&local.stdout);
-        if let Some(name) = local.trim().strip_prefix("refs/remotes/origin/").filter(|n| !n.is_empty()) {
-            return Some(name.to_string());
-        }
-        let remote = self.run(&["ls-remote", "--symref", "origin", "HEAD"]).ok()?;
-        remote.lines().find_map(|line| {
-            let target = line.strip_prefix("ref: refs/heads/")?.strip_suffix("\tHEAD")?;
-            (!target.is_empty()).then(|| target.to_string())
-        })
+        let output = self.command().args(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"]).output().ok()?;
+        let target = String::from_utf8_lossy(&output.stdout);
+        let name = target.trim().strip_prefix("refs/remotes/origin/").filter(|n| !n.is_empty())?;
+        output.status.success().then(|| name.to_string())
     }
 
     /// Fetches branches from `origin`. Branch names come from GitHub: each one goes after `--` and as

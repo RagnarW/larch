@@ -72,13 +72,14 @@ pub enum Source<'a> {
     Fixture(&'a Path),
 }
 
-/// The stack of a pull request on GitHub: the repository comes from the URL of `origin`, the default branch from
-/// `origin/HEAD`. Heads and the bottom base that the clone lacks are fetched from `origin`.
+/// The stack of a pull request on GitHub: the repository comes from the URL of `origin`. The stack search stops at the
+/// default branch and the protected branches. Heads and the bottom base that the clone lacks are fetched from `origin`.
 fn from_github(git: &Git, start: u32, warnings: &mut Vec<String>) -> Result<Fixture, Error> {
     let url = git.origin_url()?;
     let repo = github::slug(&url).ok_or_else(|| format!("origin is not a GitHub repository: {url}"))?;
     let open = github::list_open(&repo, true)?;
-    let prs = github::stack(&open, start, &repo, git.default_branch().as_deref(), warnings)?;
+    let stops = github::stop_branches(&repo, git.default_branch())?;
+    let prs = github::stack(&open, start, &repo, &stops, warnings)?;
     let has = |sha: &str| git.resolve(sha).is_ok_and(|c| c.is_some());
     let mut fetch: Vec<&str> = Vec::new();
     let lacking = prs.iter().filter(|p| !has(&p.head_ref_oid)).map(|p| p.head_ref_name.as_str());
