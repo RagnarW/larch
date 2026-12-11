@@ -2,15 +2,13 @@
 
 use crate::git::Git;
 use crate::github;
-use larch_core::timeline::{self, History, Pr};
-use larch_core::{Analyser, Cache, Error, Snapshot};
-use larch_java::JavaAnalyser;
+use crate::history::GitHistory;
+use larch_core::timeline::{self, Pr};
+use larch_core::{Cache, Error};
 use serde::Deserialize;
-use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-use std::rc::Rc;
 use std::sync::atomic::Ordering;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 /// A stack of pull requests in a file, so that an index needs no network: the repository name (`owner/name`) and the
 /// pull requests, bottom first.
@@ -20,48 +18,6 @@ pub struct Fixture {
     pub repo: String,
     pub base_oid: String,
     pub prs: Vec<Pr>,
-}
-
-/// The repository for the timeline: git, and the analyser with its cache.
-struct GitHistory<'a> {
-    git: Git,
-    cache: &'a dyn Cache,
-    analyser: JavaAnalyser,
-}
-
-impl History for GitHistory<'_> {
-    fn snapshot(&mut self, commit: &str) -> Result<Rc<Snapshot>, Error> {
-        let files = self.git.files(commit)?;
-        Ok(Rc::new(self.analyser.analyse(&files, &mut self.git, self.cache)?))
-    }
-
-    fn renames(&mut self, from: &str, to: &str) -> Result<BTreeMap<String, String>, Error> {
-        self.git.renames(from, to)
-    }
-
-    fn parents(&mut self, commit: &str) -> Result<Vec<String>, Error> {
-        self.git.parents(commit)
-    }
-
-    fn merge_base(&mut self, a: &str, b: &str) -> Result<String, Error> {
-        self.git.merge_base(a, b)
-    }
-
-    fn is_ancestor(&mut self, ancestor: &str, descendant: &str) -> Result<bool, Error> {
-        self.git.is_ancestor(ancestor, descendant)
-    }
-
-    fn first_parent_chain(&mut self, from: &str, to: &str) -> Result<Vec<String>, Error> {
-        self.git.first_parent_chain(from, to)
-    }
-
-    fn message(&mut self, commit: &str) -> Result<(String, String), Error> {
-        self.git.message(commit)
-    }
-
-    fn blobs(&mut self, commit: &str) -> Result<HashMap<String, String>, Error> {
-        Ok(self.git.files(commit)?.into_iter().map(|f| (f.path, f.blob)).collect())
-    }
 }
 
 /// Where the stack comes from.
@@ -80,19 +36,22 @@ fn from_github(git: &Git, start: u32, warnings: &mut Vec<String>) -> Result<Fixt
     let open = github::list_open(&repo, true)?;
     let stops = github::stop_branches(&repo, git.default_branch())?;
     let prs = github::stack(&open, start, &repo, &stops, warnings)?;
-    let has = |sha: &str| git.resolve(sha).is_ok_and(|c| c.is_some());
+    fetch_missing(git, &prs)?;
+    Ok(Fixture { repo, base_oid: prs[0].base_ref_oid.clone(), prs })
+}
+
+/// Fetches from `origin` the head branches whose commits the clone lacks, and the base branch of the bottom pull
+/// request when the clone lacks its commit.
+pub fn fetch_missing(git: &Git, prs: &[Pr]) -> Result<(), Error> {
     let mut fetch: Vec<&str> = Vec::new();
-    let lacking = prs.iter().filter(|p| !has(&p.head_ref_oid)).map(|p| p.head_ref_name.as_str());
-    let base = (!has(&prs[0].base_ref_oid)).then_some(prs[0].base_ref_name.as_str());
+    let lacking = prs.iter().filter(|p| !git.has_commit(&p.head_ref_oid)).map(|p| p.head_ref_name.as_str());
+    let base = prs.first().filter(|p| !git.has_commit(&p.base_ref_oid)).map(|p| p.base_ref_name.as_str());
     for branch in lacking.chain(base) {
         if !fetch.contains(&branch) {
             fetch.push(branch);
         }
     }
-    if !fetch.is_empty() {
-        git.fetch(&fetch)?;
-    }
-    Ok(Fixture { repo, base_oid: prs[0].base_ref_oid.clone(), prs })
+    if fetch.is_empty() { Ok(()) } else { git.fetch(&fetch) }
 }
 
 /// Builds the timeline of a stack and writes it to `out` as JSON.
@@ -106,12 +65,12 @@ pub fn index(repo: &Path, source: Source, out: &Path, cache: &dyn Cache) -> Resu
     };
     let mut wanted: Vec<&str> = vec![&fixture.base_oid];
     wanted.extend(fixture.prs.iter().map(|p| p.head_ref_oid.as_str()));
-    let missing: Vec<&str> = wanted.into_iter().filter(|sha| !git.resolve(sha).is_ok_and(|c| c.is_some())).collect();
+    let missing: Vec<&str> = wanted.into_iter().filter(|sha| !git.has_commit(sha)).collect();
     if !missing.is_empty() {
         return Err(format!("the repository {} lacks the commits {}", repo.display(), missing.join(", ")).into());
     }
-    let mut history = GitHistory { git, cache, analyser: JavaAnalyser::default() };
-    let mut data = timeline::build(&mut history, &fixture.repo, &fixture.prs, warnings, now())?;
+    let mut history = GitHistory::new(git, cache);
+    let mut data = timeline::build(&mut history, &fixture.repo, &fixture.prs, warnings, crate::clock::now())?;
     data.stats.index_millis = started.elapsed().as_millis() as u64;
     data.stats.files_parsed = history.analyser.parsed.load(Ordering::Relaxed);
     data.stats.files_from_cache = history.analyser.from_cache.load(Ordering::Relaxed);
@@ -134,21 +93,4 @@ pub fn index(repo: &Path, source: Source, out: &Path, cache: &dyn Cache) -> Resu
     }
     println!("-> {}", out.display());
     Ok(())
-}
-
-/// The time now in UTC, as `2026-01-02T03:04:05Z`.
-fn now() -> String {
-    let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let (days, rest) = (secs / 86_400, secs % 86_400);
-    // The civil date from the days since 1970-01-01 (Howard Hinnant's algorithm).
-    let z = days as i64 + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", rest / 3_600, rest % 3_600 / 60, rest % 60)
 }

@@ -1,0 +1,444 @@
+//! The timeline of a live server. It comes from one of three sources:
+//!
+//! - The stack of pull requests on GitHub only, when the checkout is not at the top of the stack.
+//! - The stack, then the local part: the commits that are not pushed, then snapshots of the working tree. Only when
+//!   HEAD holds the head of the top pull request.
+//! - A branch with no pull request: its commits from the merge base with the base branch, then the snapshots.
+//!
+//! The part from GitHub is built again only when the stack changes. A change in the working tree builds only the new
+//! positions at the end.
+
+use crate::clock;
+use crate::git::Git;
+use crate::github;
+use crate::history::GitHistory;
+use crate::index::fetch_missing;
+use crate::worktree::WorkTree;
+use larch_core::timeline::{self, Data, Pr, Sync, TailPos, Timeline};
+use larch_core::{Cache, Error};
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+/// More local commits than this means the wrong base branch: the timeline would take minutes to build.
+pub const MAX_LOCAL_COMMITS: usize = 300;
+/// The base branches to try after `origin/HEAD`, when there is no `--base`.
+const BASE_CANDIDATES: [&str; 3] = ["origin/dev", "origin/main", "origin/master"];
+/// After a failed build for a branch, the next try for the same branch waits this long.
+const RETRY: Duration = Duration::from_secs(30);
+
+pub struct Options {
+    /// The pull request to show the stack of. None: the open pull request of the checked-out branch, if there is one.
+    pub pr: Option<u32>,
+    /// The branch that a branch with no pull request is compared with. None: the nearest of `origin/HEAD` and the
+    /// candidates.
+    pub base: Option<String>,
+    /// Show the local part.
+    pub local: bool,
+    /// The quiet period after which the working tree is kept as a snapshot. Zero: never.
+    pub quiet: Duration,
+}
+
+/// What a check for changes on GitHub needs, as of the last build.
+#[derive(Clone, Debug, Default)]
+pub struct Remote {
+    /// The repository on GitHub, when `gh` can reach it.
+    pub slug: Option<String>,
+    /// The pull request to find the stack from. None: there is no stack.
+    pub start: Option<u32>,
+    pub branch: Option<String>,
+    pub prs: Vec<u32>,
+    pub head_oids: Vec<String>,
+    pub stops: BTreeSet<String>,
+}
+
+pub struct Live<'a> {
+    history: GitHistory<'a>,
+    git: Git,
+    /// The repository on GitHub. None when `origin` is not on GitHub or `gh` does not run.
+    slug: Option<String>,
+    /// The name in the key of the timeline: the repository on GitHub, or the folder.
+    name: String,
+    options: Options,
+    work: WorkTree,
+    stops: Option<BTreeSet<String>>,
+    stack: Option<Vec<Pr>>,
+    timeline: Option<Timeline>,
+    /// Position 0: the parent of the first commit.
+    bottom: String,
+    /// Where the net diff starts: the merge base. Later than `bottom` when the branch merged its base branch in.
+    net_base: String,
+    head: String,
+    branch: Option<String>,
+    /// The base branch of a timeline with no pull request.
+    base_used: Option<String>,
+    data: Option<Data>,
+    /// The branch and the time of the last failed build.
+    failed: Option<(Option<String>, Instant)>,
+}
+
+impl<'a> Live<'a> {
+    pub fn new(repo: &Path, cache: &'a dyn Cache, options: Options) -> Result<Live<'a>, Error> {
+        let git = Git::new(repo);
+        let slug = git.origin_url().ok().and_then(|url| github::slug(&url)).filter(|_| github::installed());
+        let name = slug.clone().unwrap_or_else(|| {
+            repo.file_name().map_or_else(|| repo.display().to_string(), |n| n.to_string_lossy().into_owned())
+        });
+        let work = WorkTree::new(Git::new(repo), git.git_dir()?.join("larch").join("worktree"), options.quiet);
+        Ok(Live {
+            history: GitHistory::new(Git::new(repo), cache),
+            git,
+            slug,
+            name,
+            options,
+            work,
+            stops: None,
+            stack: None,
+            timeline: None,
+            bottom: String::new(),
+            net_base: String::new(),
+            head: String::new(),
+            branch: None,
+            base_used: None,
+            data: None,
+            failed: None,
+        })
+    }
+
+    /// The timeline of the last build or update.
+    pub fn data(&self) -> &Data {
+        self.data.as_ref().expect("the first build is done")
+    }
+
+    /// What the check for changes on GitHub needs. The stack is found from its bottom pull request.
+    pub fn remote(&self) -> Remote {
+        let key = self.data.as_ref().map(|d| d.key.clone());
+        Remote {
+            slug: self.slug.clone(),
+            start: self.options.pr.or_else(|| self.stack.as_ref().map(|s| s[0].number)),
+            branch: self.branch.clone(),
+            prs: key.as_ref().map(|k| k.prs.clone()).unwrap_or_default(),
+            head_oids: key.map(|k| k.head_oids).unwrap_or_default(),
+            stops: self.stops.clone().unwrap_or_default(),
+        }
+    }
+
+    /// The branches that the stack search does not walk through. Read at the first search, then kept.
+    fn stop_branches(&mut self, slug: &str) -> Result<BTreeSet<String>, Error> {
+        if self.stops.is_none() {
+            self.stops = Some(github::stop_branches(slug, self.git.default_branch())?);
+        }
+        Ok(self.stops.clone().unwrap_or_default())
+    }
+
+    /// Builds everything again: the stack, the positions of the pull requests, and the local part. The state changes
+    /// only when the build works, so a failure (for example, GitHub cannot be reached) keeps the last timeline.
+    pub fn rebuild(&mut self) -> Result<(), Error> {
+        let branch = self.git.branch();
+        let result = self.build_remote(&branch);
+        if result.is_err() {
+            self.failed = Some((branch, Instant::now()));
+        }
+        result
+    }
+
+    fn build_remote(&mut self, branch: &Option<String>) -> Result<(), Error> {
+        let started = Instant::now();
+        let head = self.git.head()?;
+        let mut warnings = Vec::new();
+        let start = match (self.options.pr, &self.slug, branch) {
+            (Some(n), _, _) => Some(n),
+            (None, Some(slug), Some(b)) => github::open_pr_for_branch(slug, b)?,
+            _ => None,
+        };
+        let (stack, segments, bottom, net_base, base_used) = if let Some(start) = start {
+            let slug = self.slug.clone().ok_or("origin is not a GitHub repository, or gh does not run")?;
+            let stops = self.stop_branches(&slug)?;
+            let open = github::list_open(&slug, true)?;
+            let prs = github::stack(&open, start, &slug, &stops, &mut warnings)?;
+            fetch_missing(&self.git, &prs)?;
+            let segments = timeline::segments(&mut self.history, &prs[0].base_ref_oid, &prs, &mut warnings)?;
+            let (bottom, net_base) = (segments[0].chain_base.clone(), segments[0].base.clone());
+            (Some(prs), segments, bottom, net_base, None)
+        } else {
+            let used = match &self.options.base {
+                Some(b) => b.clone(),
+                None => self.nearest_base(&head)?,
+            };
+            let base = self.git.resolve(&used)?.ok_or(format!("The base branch {used} does not exist. Use --base."))?;
+            // The steps start at the parent of the first commit of the branch, the net diff at the merge base, as
+            // for a pull request. With merges from the base branch, the merge base is later than the start.
+            let net_base = self.git.merge_base(&base, &head)?;
+            let chain = self.git.first_parent_chain(&net_base, &head)?;
+            check_local_count(chain.len(), branch, &used)?;
+            let bottom = match chain.first() {
+                Some(first) => self.git.parents(first)?.into_iter().next().unwrap_or_else(|| net_base.clone()),
+                None => net_base.clone(),
+            };
+            (None, Vec::new(), bottom, net_base, Some(used))
+        };
+        let timeline = Timeline::remote(&mut self.history, &self.name, &segments, &bottom, &net_base, warnings)?;
+        self.failed = None;
+        self.timeline = Some(timeline);
+        self.stack = stack;
+        self.bottom = bottom;
+        self.net_base = net_base;
+        self.base_used = base_used;
+        self.branch = branch.clone();
+        self.head = head;
+        self.work.reset(&self.head)?;
+        self.work.poll()?;
+        self.update_local()?;
+        let data = self.data.as_mut().expect("the local part was set");
+        data.stats.index_millis = started.elapsed().as_millis() as u64;
+        let what = start.map_or_else(
+            || format!("branch {}", self.branch.as_deref().unwrap_or("HEAD")),
+            |n| format!("stack of #{n}"),
+        );
+        let data = self.data();
+        let note = data.sync.as_ref().map_or("", |s| s.note.as_str());
+        println!(
+            "{what}: {} positions, {} types, {} ms. {note}",
+            data.positions.len(),
+            data.types.len(),
+            data.stats.index_millis
+        );
+        Ok(())
+    }
+
+    /// The candidate base branch with the fewest commits from the merge base to `head`. `origin/HEAD` alone is not
+    /// enough: in an old clone it can name an old release branch.
+    fn nearest_base(&self, head: &str) -> Result<String, Error> {
+        let mut candidates: Vec<String> = self.git.origin_head().into_iter().collect();
+        for c in BASE_CANDIDATES {
+            if !candidates.iter().any(|x| x == c) {
+                candidates.push(c.to_string());
+            }
+        }
+        let mut best: Option<(usize, String)> = None;
+        for candidate in candidates {
+            let Some(sha) = self.git.resolve(&candidate)? else { continue };
+            let Some(merge_base) = self.git.merge_base_or_none(&sha, head) else { continue };
+            let count = self.git.first_parent_count(&merge_base, head)?;
+            if best.as_ref().is_none_or(|(n, _)| count < *n) {
+                best = Some((count, candidate));
+            }
+        }
+        best.map(|(_, c)| c).ok_or_else(|| {
+            format!("No base branch found (origin/HEAD, {}). Use --base.", BASE_CANDIDATES.join(", ")).into()
+        })
+    }
+
+    /// True when another branch is checked out and there is no `--pr`: the new branch can belong to another pull
+    /// request, so the whole timeline must be built again. After a failed build for the same branch, it waits.
+    pub fn needs_rebuild(&self) -> bool {
+        if self.options.pr.is_some() || self.checkout_running() {
+            return false;
+        }
+        let now = self.git.branch();
+        if now == self.branch {
+            return false;
+        }
+        match &self.failed {
+            Some((failed_branch, at)) => *failed_branch != now || at.elapsed() > RETRY,
+            None => true,
+        }
+    }
+
+    /// Git holds `index.lock` while it changes the working tree (a checkout, a merge, a rebase step): wait.
+    fn checkout_running(&self) -> bool {
+        self.git.git_path("index.lock").is_ok_and(|p| p.exists())
+    }
+
+    /// Checks HEAD and the working tree. True when the timeline changed. A change of branch with no `--pr` is left to
+    /// [`Live::needs_rebuild`].
+    pub fn tick(&mut self) -> Result<bool, Error> {
+        if self.checkout_running() {
+            return Ok(false);
+        }
+        let head = self.git.head()?;
+        let branch = self.git.branch();
+        if branch != self.branch && self.options.pr.is_none() {
+            return Ok(false);
+        }
+        if head != self.head || branch != self.branch {
+            self.head = head;
+            self.branch = branch;
+            self.work.reset(&self.head)?;
+            self.work.poll()?;
+            self.update_local()?;
+            return Ok(true);
+        }
+        if !self.options.local || !self.data().sync.as_ref().is_some_and(|s| s.tail) {
+            return Ok(false);
+        }
+        if self.work.poll()? {
+            self.update_local()?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Keeps the working tree now as a snapshot (the button on the page, or a hook). True when a snapshot was added.
+    pub fn keep_snapshot(&mut self) -> Result<bool, Error> {
+        if !self.data().sync.as_ref().is_some_and(|s| s.tail) || !self.work.keep()? {
+            return Ok(false);
+        }
+        self.update_local()?;
+        Ok(true)
+    }
+
+    /// Sets the local part of the timeline from HEAD and the snapshots, and makes the data again.
+    fn update_local(&mut self) -> Result<(), Error> {
+        let sync = self.sync()?;
+        let branch = self.branch.clone().unwrap_or_else(|| "HEAD".into());
+        let mut tail = Vec::new();
+        let mut warnings = Vec::new();
+        let mut diff_base = String::new();
+        if sync.tail {
+            let pr_head = sync.pr_head.clone();
+            let base = pr_head.clone().unwrap_or_else(|| self.bottom.clone());
+            diff_base = pr_head.unwrap_or_else(|| self.net_base.clone());
+            let against = match &self.stack {
+                Some(stack) => format!("#{}", stack[stack.len() - 1].number),
+                None => self.base_used.clone().unwrap_or_default(),
+            };
+            check_local_count(self.git.first_parent_count(&base, &self.head)?, &self.branch, &against)?;
+            for (sha, subject, body) in self.git.first_parent_messages(&base, &self.head)? {
+                tail.push(TailPos { sha, subject, body, kind: "local", time: None });
+            }
+            if let Some(first) = tail.first()
+                && self.git.parents(&first.sha)?.first() != Some(&base)
+            {
+                warnings.push(format!(
+                    "The local commits do not start at {} (a merge?). The first step can show more.",
+                    &base[..base.len().min(10)]
+                ));
+            }
+            let mut previous = tail.last().map_or(base, |t| t.sha.clone());
+            for (n, s) in self.work.kept().iter().enumerate() {
+                let clock = clock::parse_iso(&s.time).map(clock::local_clock).unwrap_or_default();
+                let body = self.git.changed_java(&previous, &s.sha)?;
+                tail.push(TailPos {
+                    sha: s.sha.clone(),
+                    subject: format!("Snapshot {} · {clock}", n + 1),
+                    body,
+                    kind: "snapshot",
+                    time: Some(s.time.clone()),
+                });
+                previous = s.sha.clone();
+            }
+            if let Some(live) = self.work.live() {
+                tail.push(TailPos {
+                    sha: live.sha.clone(),
+                    subject: "Working tree (not kept yet)".into(),
+                    body: self.git.changed_java(&previous, &live.sha)?,
+                    kind: "live",
+                    time: Some(live.time.clone()),
+                });
+            }
+        }
+        let timeline = self.timeline.as_mut().expect("the timeline is built");
+        timeline.set_local(&mut self.history, &branch, &diff_base, &tail, warnings, Some(sync))?;
+        let mut data = timeline.data(&mut self.history, clock::now())?;
+        data.stats.files_parsed = self.history.analyser.parsed.load(std::sync::atomic::Ordering::Relaxed);
+        data.stats.files_from_cache = self.history.analyser.from_cache.load(std::sync::atomic::Ordering::Relaxed);
+        self.data = Some(data);
+        Ok(())
+    }
+
+    /// The checkout compared with the top pull request of the stack.
+    fn sync(&self) -> Result<Sync, Error> {
+        let detached = self.branch.is_none();
+        let place = match &self.branch {
+            None => "HEAD (detached) ".to_string(),
+            Some(b) => format!("Branch {b} "),
+        };
+        let Some(stack) = &self.stack else {
+            let base = self.base_used.as_deref().unwrap_or("");
+            return Ok(Sync {
+                branch: self.branch.clone(),
+                head: self.head.clone(),
+                detached,
+                state: "no-pr".into(),
+                pr: None,
+                pr_head: None,
+                ahead: 0,
+                behind: 0,
+                on_pr: None,
+                tail: self.options.local,
+                note: format!("{place}has no open PR. Compared with {base}."),
+            });
+        };
+        let top = &stack[stack.len() - 1];
+        let on_pr = self.branch.as_ref().and_then(|b| stack.iter().find(|p| &p.head_ref_name == b)).map(|p| p.number);
+        let pr_head = top.head_ref_oid.clone();
+        let (mut ahead, mut behind) = (0, 0);
+        let state = if self.head == pr_head {
+            "same"
+        } else {
+            (behind, ahead) = self.git.ahead_behind(&pr_head, &self.head)?;
+            match (behind, ahead) {
+                (0, _) => "ahead",
+                (_, 0) => "behind",
+                _ if on_pr.is_none() => "unrelated",
+                _ => "diverged",
+            }
+        };
+        let pr = format!("#{}", top.number);
+        let note = match state {
+            "same" => format!("{place}is the same as {pr} on GitHub."),
+            "ahead" => format!("{place}has {ahead} commit(s) that are not pushed to {pr}."),
+            "behind" => match on_pr {
+                Some(n) if n != top.number => format!(
+                    "{place}is the branch of #{n}, below the top of the stack. Local changes are shown only on the \
+                     branch of {pr}."
+                ),
+                _ => format!("{place}is {behind} commit(s) behind {pr} on GitHub. Pull to see local changes here."),
+            },
+            "diverged" => format!(
+                "{place}and {pr} on GitHub have diverged ({ahead} local, {behind} on GitHub). Local changes are not \
+                 shown."
+            ),
+            _ => format!("{place}is not a branch of this stack. Local changes are not shown."),
+        };
+        Ok(Sync {
+            branch: self.branch.clone(),
+            head: self.head.clone(),
+            detached,
+            state: state.into(),
+            pr: Some(top.number),
+            pr_head: Some(pr_head),
+            ahead,
+            behind,
+            on_pr,
+            tail: self.options.local && (state == "same" || state == "ahead"),
+            note,
+        })
+    }
+}
+
+fn check_local_count(count: usize, branch: &Option<String>, base: &str) -> Result<(), Error> {
+    if count > MAX_LOCAL_COMMITS {
+        let name = branch.as_deref().unwrap_or("HEAD");
+        return Err(
+            format!("{name} has {count} commits since {base} (at most {MAX_LOCAL_COMMITS}). Use --base.").into()
+        );
+    }
+    Ok(())
+}
+
+/// True when the stack on GitHub is not the one of the last build, or when the branch now has a pull request.
+pub fn remote_changed(remote: &Remote) -> Result<bool, Error> {
+    let Some(slug) = &remote.slug else { return Ok(false) };
+    let Some(start) = remote.start else {
+        return match &remote.branch {
+            Some(branch) => Ok(github::open_pr_for_branch(slug, branch)?.is_some()),
+            None => Ok(false),
+        };
+    };
+    let open = github::list_open(slug, false)?;
+    let now = github::stack(&open, start, slug, &remote.stops, &mut Vec::new())?;
+    Ok(now.iter().map(|p| p.number).collect::<Vec<_>>() != remote.prs
+        || now.iter().map(|p| &p.head_ref_oid).ne(remote.head_oids.iter()))
+}

@@ -15,8 +15,13 @@ Status: early. Four commands work:
   request N on GitHub (through `gh`; `--fixture FILE` takes the stack from a file instead): its
   positions, change events, edge intervals, and the types that each step, pull request and the whole stack touch,
   with the types near them.
-- `larch serve --timeline FILE` serves a timeline and the UI on 127.0.0.1 and opens it in the browser: the map of
-  one pull request, one commit, or the whole stack.
+- `larch serve` serves the live timeline of the working tree and the UI on 127.0.0.1, and opens it in the browser: the
+  stack of the open pull request of the checked-out branch (or the branch compared with its base), then the commits
+  that are not pushed and snapshots of the working tree. It follows edits, commits and branch switches, and checks
+  GitHub for new heads. `larch snapshot` keeps the working tree now as a snapshot, for a hook at the end of an agent's
+  turn.
+- `larch serve --timeline FILE` serves a stored timeline instead: the map of one pull request, one commit, or the
+  whole stack.
 
 The plan is in [docs/plan.md](docs/plan.md).
 

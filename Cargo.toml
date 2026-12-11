@@ -19,3 +19,5 @@ tree-sitter = "0.27"
 tree-sitter-java = { package = "larch-tree-sitter-java", path = "vendor/tree-sitter-java" }
 tempfile = "3"
 tiny_http = "0.12"
+ctrlc = { version = "3.5", features = ["termination"] }
+libc = "0.2"

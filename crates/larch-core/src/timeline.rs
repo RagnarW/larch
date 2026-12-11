@@ -139,6 +139,43 @@ pub struct Data {
     pub edges: Vec<EdgeInfo>,
     pub selections: BTreeMap<String, Selection>,
     pub stats: Stats,
+    /// The checkout compared with the stack. Only in live mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sync: Option<Sync>,
+}
+
+/// The checkout compared with the top pull request of the stack. `state`: `same`, `ahead`, `behind`, `diverged`,
+/// `unrelated` (HEAD does not share the commits of the pull request), or `no-pr` (a local branch only). `on_pr`: the
+/// pull request whose head branch is checked out. `tail`: the local segment is on the timeline.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Sync {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub head: String,
+    pub detached: bool,
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pr: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pr_head: Option<String>,
+    pub ahead: usize,
+    pub behind: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub on_pr: Option<u32>,
+    pub tail: bool,
+    pub note: String,
+}
+
+/// A position of the local part: a commit that is not pushed (kind `local`), a kept snapshot (`snapshot`), or the
+/// working tree now (`live`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TailPos {
+    pub sha: String,
+    pub subject: String,
+    pub body: String,
+    pub kind: &'static str,
+    pub time: Option<String>,
 }
 
 /// Identifies one version of one stack.
@@ -151,10 +188,12 @@ pub struct Key {
     pub head_oids: Vec<String>,
 }
 
+/// One segment of the timeline. Kind `pr`: a pull request. Kind `local` (number [`LOCAL`]): commits that are not
+/// pushed. Kind `worktree` (number [`WORKTREE`]): snapshots of the working tree after HEAD.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PrInfo {
-    pub number: u32,
+    pub number: i64,
     pub kind: String,
     pub title: String,
     pub url: String,
@@ -168,7 +207,14 @@ pub struct PrInfo {
     pub description: String,
 }
 
-/// One position: the source tree at one commit. `pr` is the pull request of the step into it.
+/// The number of the segment of local commits that are not pushed. Pull request numbers start at 1.
+pub const LOCAL: i64 = 0;
+/// The number of the working-tree segment: snapshots after HEAD.
+pub const WORKTREE: i64 = -1;
+
+/// One position: the source tree at one commit. `pr` is the segment of the step into it. `kind`: `base` (position 0),
+/// `commit` (a commit of a pull request), `local` (a commit that is not pushed), `snapshot` (a kept snapshot of the
+/// working tree), `live` (the working tree now). `time`: when a snapshot was taken.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Pos {
@@ -177,7 +223,7 @@ pub struct Pos {
     pub subject: String,
     pub body: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub pr: Option<u32>,
+    pub pr: Option<i64>,
     pub pr_boundary: bool,
     pub break_before: bool,
     pub kind: String,
@@ -267,8 +313,8 @@ pub struct Stats {
 
 // ---------------------------------------------------------------- building
 
-/// Builds the timeline of a stack. `generated_at` is the time of the build; the stats about files and time are the
-/// caller's.
+/// Builds the timeline of a stack, with no local part. `generated_at` is the time of the build; the stats about files
+/// and time are the caller's.
 pub fn build(
     history: &mut dyn History,
     repo: &str,
@@ -278,120 +324,324 @@ pub fn build(
 ) -> Result<Data, Error> {
     let first = prs.first().ok_or("the stack has no pull requests")?;
     let segments = segments(history, &first.base_ref_oid, prs, &mut warnings)?;
-    let mut b = Builder::default();
+    let (bottom, net_base) = (segments[0].chain_base.clone(), segments[0].base.clone());
+    Timeline::remote(history, repo, &segments, &bottom, &net_base, warnings)?.data(history, generated_at)
+}
 
-    // 1. Positions.
-    let bottom = segments[0].chain_base.clone();
-    let mut planned = vec![b.position(history, 0, &bottom, None, false, "base")?];
-    let mut segment_base_pos: HashMap<u32, usize> = HashMap::new();
-    let mut infos: Vec<PrInfo> = Vec::new();
-    for s in &segments {
-        let pr = &s.pr;
-        let mut base_pos = planned.len() - 1;
-        if s.chain_base != planned[base_pos].sha {
-            // Not restacked on the pull request below: the steps of this one start from another commit.
-            base_pos = planned.len();
-            planned.push(b.position(history, base_pos, &s.chain_base, Some(pr.number), true, "commit")?);
+/// A timeline that can grow at the end. The remote part (the pull requests) is built once; the local part (commits
+/// that are not pushed, then snapshots of the working tree) can change, and only its new positions are built.
+pub struct Timeline {
+    b: Builder,
+    repo: String,
+    remote_prs: Vec<PrInfo>,
+    /// The numbers of the pull requests, for the key.
+    remote_numbers: Vec<u32>,
+    pr_selections: Vec<Selection>,
+    remote_warnings: Vec<String>,
+    /// Where the net diff of the whole timeline starts.
+    first_base: String,
+    /// The last position of the remote part.
+    remote_end: usize,
+    local_info: Option<PrInfo>,
+    worktree_info: Option<PrInfo>,
+    local_base: String,
+    /// The last local commit, or the last remote position when there is none: where the working tree starts.
+    commit_end: usize,
+    /// The selection of the local commits, with the range it was built for. The commits do not change while the
+    /// working tree does.
+    cached_local: Option<(String, Selection)>,
+    local_warnings: Vec<String>,
+    sync: Option<Sync>,
+}
+
+impl Timeline {
+    /// The positions of the pull requests in `segments`, from `bottom` (the parent of the first commit). With no
+    /// segments (a branch with no pull request), the timeline has only position 0 at `bottom`, and the local part
+    /// follows. `net_base`: where the net diff starts (the merge base); it differs from `bottom` when the branch merged
+    /// its base branch in.
+    pub fn remote(
+        history: &mut dyn History,
+        repo: &str,
+        segments: &[Segment],
+        bottom: &str,
+        net_base: &str,
+        mut warnings: Vec<String>,
+    ) -> Result<Timeline, Error> {
+        let mut b = Builder::default();
+
+        // 1. Positions.
+        let mut planned = vec![b.position(history, 0, bottom, None, false, "base")?];
+        let mut segment_base_pos: HashMap<u32, usize> = HashMap::new();
+        let mut infos: Vec<PrInfo> = Vec::new();
+        for s in segments {
+            let pr = &s.pr;
+            let mut base_pos = planned.len() - 1;
+            if s.chain_base != planned[base_pos].sha {
+                // Not restacked on the pull request below: the steps of this one start from another commit.
+                base_pos = planned.len();
+                planned.push(b.position(history, base_pos, &s.chain_base, Some(pr.number.into()), true, "commit")?);
+            }
+            segment_base_pos.insert(pr.number, base_pos);
+            for commit in &s.commits {
+                let pos = planned.len();
+                planned.push(b.position(history, pos, commit, Some(pr.number.into()), false, "commit")?);
+            }
+            let last = planned.len() - 1;
+            if s.commits.is_empty() {
+                warnings.push(format!("#{} has no commits of its own.", pr.number));
+            } else {
+                planned[last].pr_boundary = true;
+            }
+            infos.push(PrInfo {
+                number: pr.number.into(),
+                kind: "pr".into(),
+                title: pr.title.clone(),
+                url: format!("https://github.com/{repo}/pull/{}", pr.number),
+                head_ref_name: pr.head_ref_name.clone(),
+                head_oid: pr.head_ref_oid.clone(),
+                segment_base: s.base.clone(),
+                linear: s.linear_with_below,
+                first_pos: base_pos + 1,
+                last_pos: last,
+                merge_commits: s.merge_commits.len(),
+                description: pr.body.clone().unwrap_or_default(),
+            });
         }
-        segment_base_pos.insert(pr.number, base_pos);
-        for commit in &s.commits {
-            let pos = planned.len();
-            planned.push(b.position(history, pos, commit, Some(pr.number), false, "commit")?);
+        let mut keep: HashSet<usize> = segment_base_pos.values().copied().collect();
+        keep.extend(infos.iter().map(|p| p.last_pos));
+        keep.insert(0);
+
+        // 2. One pass over all positions: change events, commit selections, and the edge maps that changed.
+        for p in planned {
+            let pos = p.pos;
+            b.append(history, p)?;
+            if keep.contains(&pos) {
+                let last = b.last.clone().expect("a position was added");
+                b.kept.insert(pos, last);
+            }
         }
-        let last = planned.len() - 1;
-        if s.commits.is_empty() {
-            warnings.push(format!("#{} has no commits of its own.", pr.number));
-        } else {
-            planned[last].pr_boundary = true;
+
+        // 3. One selection for each pull request. The net diff starts at the merge base, as on GitHub.
+        let mut pr_selections = Vec::new();
+        for (info, s) in infos.iter().zip(segments) {
+            let from = segment_base_pos[&s.pr.number];
+            let start =
+                if s.base == b.positions[from].sha { b.kept[&from].clone() } else { history.snapshot(&s.base)? };
+            let end = b.kept[&info.last_pos].clone();
+            let changes = diff(&start, &end, &history.renames(&s.base, &info.head_oid)?);
+            let id = format!("pr:{}", info.number);
+            let label = format!("#{} {}", info.number, info.title);
+            pr_selections.push(b.selection(&id, &label, (from, info.last_pos), &start, &end, &changes));
         }
-        infos.push(PrInfo {
-            number: pr.number,
-            kind: "pr".into(),
-            title: pr.title.clone(),
-            url: format!("https://github.com/{repo}/pull/{}", pr.number),
-            head_ref_name: pr.head_ref_name.clone(),
-            head_oid: pr.head_ref_oid.clone(),
-            segment_base: s.base.clone(),
-            linear: s.linear_with_below,
-            first_pos: base_pos + 1,
-            last_pos: last,
-            merge_commits: s.merge_commits.len(),
-            description: pr.body.clone().unwrap_or_default(),
+        let remote_end = b.positions.len() - 1;
+        Ok(Timeline {
+            b,
+            repo: repo.to_string(),
+            remote_numbers: segments.iter().map(|s| s.pr.number).collect(),
+            remote_prs: infos,
+            pr_selections,
+            remote_warnings: warnings,
+            first_base: segments.first().map_or(net_base, |s| s.base.as_str()).to_string(),
+            remote_end,
+            local_info: None,
+            worktree_info: None,
+            local_base: String::new(),
+            commit_end: remote_end,
+            cached_local: None,
+            local_warnings: Vec::new(),
+            sync: None,
+        })
+    }
+
+    /// Sets the local part after the pull requests: `tail` holds the commits that are not pushed, then the snapshots
+    /// of the working tree. Positions that are there already with the same SHA stay; only the rest is built. `base`:
+    /// where the net diff of the local commits starts (the head of the top pull request, or the merge base).
+    pub fn set_local(
+        &mut self,
+        history: &mut dyn History,
+        branch: &str,
+        base: &str,
+        tail: &[TailPos],
+        warnings: Vec<String>,
+        sync: Option<Sync>,
+    ) -> Result<(), Error> {
+        self.sync = sync;
+        let mut keep_up_to = self.remote_end;
+        for (i, want) in tail.iter().enumerate() {
+            let pos = self.remote_end + 1 + i;
+            let Some(have) = self.b.positions.get(pos) else { break };
+            if have.sha != want.sha {
+                break;
+            }
+            if have.kind != want.kind || have.time != want.time || have.subject != want.subject {
+                // The same tree, for example the live snapshot that was just kept: only the label changes.
+                self.b.relabel(pos, want);
+            }
+            keep_up_to = pos;
+        }
+        self.b.truncate(history, keep_up_to + 1)?;
+        for want in &tail[keep_up_to - self.remote_end..] {
+            let pos = self.b.positions.len();
+            self.b.append(history, tail_position(pos, want))?;
+            let last = self.b.last.clone().expect("a position was added");
+            self.b.tail_graphs.insert(pos, last);
+        }
+        let commits = tail.iter().filter(|w| w.kind == "local").count();
+        self.commit_end = self.remote_end + commits;
+        let size = self.b.positions.len();
+        let commit_end = self.commit_end;
+        // Keep the graphs of the last two positions (a new live snapshot replaces the last one) and of the last
+        // commit (the start of the working tree).
+        self.b.tail_graphs.retain(|&p, _| p + 2 >= size || p == commit_end);
+        self.local_base = base.to_string();
+        let top = size - 1;
+        let mut merges = 0;
+        for w in tail.iter().filter(|w| w.kind == "local") {
+            if history.parents(&w.sha)?.len() > 1 {
+                merges += 1;
+            }
+        }
+        let title =
+            if self.remote_prs.is_empty() { format!("Commits on {branch}") } else { "Commits not pushed".into() };
+        self.local_info = (commits > 0).then(|| PrInfo {
+            number: LOCAL,
+            kind: "local".into(),
+            title,
+            url: String::new(),
+            head_ref_name: branch.to_string(),
+            head_oid: self.b.positions[commit_end].sha.clone(),
+            segment_base: base.to_string(),
+            linear: true,
+            first_pos: self.remote_end + 1,
+            last_pos: commit_end,
+            merge_commits: merges,
+            description: String::new(),
         });
+        self.worktree_info = (top != commit_end).then(|| PrInfo {
+            number: WORKTREE,
+            kind: "worktree".into(),
+            title: "Working tree (not committed)".into(),
+            url: String::new(),
+            head_ref_name: branch.to_string(),
+            head_oid: self.b.positions[top].sha.clone(),
+            segment_base: self.b.positions[commit_end].sha.clone(),
+            linear: true,
+            first_pos: commit_end + 1,
+            last_pos: top,
+            merge_commits: 0,
+            description: String::new(),
+        });
+        self.local_warnings = warnings;
+        Ok(())
     }
-    let mut keep: HashSet<usize> = segment_base_pos.values().copied().collect();
-    keep.extend(infos.iter().map(|p| p.last_pos));
-    keep.insert(0);
 
-    // 2. One pass over all positions: change events, commit selections, and the edge maps that changed.
-    for p in planned {
-        let pos = p.pos;
-        b.append(history, p)?;
-        if keep.contains(&pos) {
-            let last = b.last.clone().expect("a position was added");
-            b.kept.insert(pos, last);
+    /// The timeline format for the positions now. Builds the selections of the local part and of the whole again.
+    pub fn data(&mut self, history: &mut dyn History, generated_at: String) -> Result<Data, Error> {
+        let top = self.b.positions.len() - 1;
+        let mut prs = self.remote_prs.clone();
+        let mut selections: BTreeMap<String, Selection> =
+            self.pr_selections.iter().map(|s| (s.id.clone(), s.clone())).collect();
+        if let Some(local) = self.local_info.clone() {
+            let end_sha = self.b.positions[self.commit_end].sha.clone();
+            let range = format!("{}>{end_sha}", self.local_base);
+            if self.cached_local.as_ref().is_none_or(|(r, _)| *r != range) {
+                let from = self.remote_end;
+                let start = if self.local_base == self.b.positions[from].sha {
+                    self.b.graph_at(history, from)?
+                } else {
+                    history.snapshot(&self.local_base)?
+                };
+                let end = self.b.graph_at(history, self.commit_end)?;
+                let changes = diff(&start, &end, &history.renames(&self.local_base, &end_sha)?);
+                let id = format!("pr:{LOCAL}");
+                let selection = self.b.selection(&id, &local.title, (from, self.commit_end), &start, &end, &changes);
+                self.cached_local = Some((range, selection));
+            }
+            let (_, selection) = self.cached_local.as_ref().expect("the local selection was built");
+            selections.insert(selection.id.clone(), selection.clone());
+            prs.push(local);
         }
-    }
+        if let Some(worktree) = self.worktree_info.clone() {
+            let start = self.b.graph_at(history, self.commit_end)?;
+            let end = self.b.last.clone().expect("the timeline has a position");
+            let renames = history.renames(&self.b.positions[self.commit_end].sha, &self.b.positions[top].sha)?;
+            let changes = diff(&start, &end, &renames);
+            let id = format!("pr:{WORKTREE}");
+            let selection = self.b.selection(&id, "Working tree", (self.commit_end, top), &start, &end, &changes);
+            selections.insert(id, selection);
+            prs.push(worktree);
+        }
 
-    // 3. One selection for each pull request. The net diff starts at the merge base, as on GitHub.
-    let mut pr_selections = Vec::new();
-    for (info, s) in infos.iter().zip(&segments) {
-        let from = segment_base_pos[&info.number];
-        let start = if s.base == b.positions[from].sha { b.kept[&from].clone() } else { history.snapshot(&s.base)? };
-        let end = b.kept[&info.last_pos].clone();
-        let changes = diff(&start, &end, &history.renames(&s.base, &info.head_oid)?);
-        let id = format!("pr:{}", info.number);
-        let label = format!("#{} {}", info.number, info.title);
-        pr_selections.push(b.selection(&id, &label, (from, info.last_pos), &start, &end, &changes));
-    }
+        // The whole timeline, from the merge base of the first base with the top. Also with no changes (top 0, a
+        // clean branch at its base): the page then shows an empty map, not an error.
+        let last = self.b.last.clone().expect("the timeline has a position");
+        let whole_base = if top > 0 {
+            history.merge_base(&self.first_base, &self.b.positions[top].sha)?
+        } else {
+            self.b.positions[0].sha.clone()
+        };
+        let whole_start = if whole_base == self.b.positions[0].sha {
+            self.b.kept[&0].clone()
+        } else {
+            history.snapshot(&whole_base)?
+        };
+        let renames = if top > 0 { history.renames(&whole_base, &self.b.positions[top].sha)? } else { BTreeMap::new() };
+        let whole_changes = diff(&whole_start, &last, &renames);
+        let label = if self.remote_prs.is_empty() { "Whole branch" } else { "Whole stack" };
+        let whole = self.b.selection("whole", label, (0, top), &whole_start, &last, &whole_changes);
+        selections.insert(whole.id.clone(), whole);
+        for s in &self.b.commit_selections {
+            selections.insert(s.id.clone(), s.clone());
+        }
 
-    // 4. The whole stack, from the merge base of the bottom pull request with the top.
-    let top = b.positions.len() - 1;
-    let last = b.last.clone().expect("the timeline has a position");
-    let whole_base = if top > 0 {
-        history.merge_base(&segments[0].base, &b.positions[top].sha)?
-    } else {
-        b.positions[0].sha.clone()
-    };
-    let whole_start =
-        if whole_base == b.positions[0].sha { b.kept[&0].clone() } else { history.snapshot(&whole_base)? };
-    let renames = if top > 0 { history.renames(&whole_base, &b.positions[top].sha)? } else { BTreeMap::new() };
-    let whole_changes = diff(&whole_start, &last, &renames);
-    let whole = b.selection("whole", "Whole stack", (0, top), &whole_start, &last, &whole_changes);
-
-    let mut selections: BTreeMap<String, Selection> = BTreeMap::new();
-    for s in pr_selections.into_iter().chain([whole]).chain(std::mem::take(&mut b.commit_selections)) {
-        selections.insert(s.id.clone(), s);
+        let changes: Vec<ChangeEvent> = self.b.changes_at.iter().flatten().cloned().collect();
+        let touched: HashSet<String> = self.b.touched_at.iter().flatten().cloned().collect();
+        let base = self.b.kept[&0].clone();
+        let edges = self.b.edge_intervals(&base, &touched);
+        let stats = Stats {
+            types_in_index: last.types.len(),
+            edges_in_index: last.edges.values().map(BTreeMap::len).sum(),
+            ..Stats::default()
+        };
+        let key = Key {
+            repo: self.repo.clone(),
+            base_oid: self.b.positions[0].sha.clone(),
+            prs: self.remote_numbers.clone(),
+            head_oids: self.remote_prs.iter().map(|p| p.head_oid.clone()).collect(),
+        };
+        let mut warnings = self.remote_warnings.clone();
+        warnings.extend(self.local_warnings.iter().cloned());
+        Ok(Data {
+            format_version: FORMAT_VERSION,
+            key,
+            generated_at,
+            warnings,
+            prs,
+            positions: self.b.positions.clone(),
+            modules: self.b.modules.clone(),
+            types: self.b.types.clone(),
+            changes,
+            edges,
+            selections,
+            stats,
+            sync: self.sync.clone(),
+        })
     }
-    let changes: Vec<ChangeEvent> = b.changes_at.iter().flatten().cloned().collect();
-    let touched: HashSet<String> = b.touched_at.iter().flatten().cloned().collect();
-    let base = b.kept[&0].clone();
-    let edges = b.edge_intervals(&base, &touched);
-    let stats = Stats {
-        types_in_index: last.types.len(),
-        edges_in_index: last.edges.values().map(BTreeMap::len).sum(),
-        ..Stats::default()
-    };
-    let key = Key {
-        repo: repo.to_string(),
-        base_oid: b.positions[0].sha.clone(),
-        prs: infos.iter().map(|p| p.number).collect(),
-        head_oids: infos.iter().map(|p| p.head_oid.clone()).collect(),
-    };
-    Ok(Data {
-        format_version: FORMAT_VERSION,
-        key,
-        generated_at,
-        warnings,
-        prs: infos,
-        positions: b.positions,
-        modules: b.modules,
-        types: b.types,
-        changes,
-        edges,
-        selections,
-        stats,
-    })
+}
+
+/// The position of a local commit or a snapshot.
+fn tail_position(pos: usize, w: &TailPos) -> Pos {
+    Pos {
+        pos,
+        sha: w.sha.clone(),
+        subject: w.subject.clone(),
+        body: w.body.clone(),
+        pr: Some(if w.kind == "local" { LOCAL } else { WORKTREE }),
+        pr_boundary: false,
+        break_before: false,
+        kind: w.kind.to_string(),
+        time: w.time.clone(),
+    }
 }
 
 /// The state of a build: the positions so far, the graphs that later steps need, and the type ids.
@@ -405,6 +655,8 @@ struct Builder {
     commit_selections: Vec<Selection>,
     /// The graphs at segment bases and pull request heads, by position.
     kept: BTreeMap<usize, Rc<Snapshot>>,
+    /// The graphs of some positions of the local part, so that a new live snapshot does not build its parent again.
+    tail_graphs: HashMap<usize, Rc<Snapshot>>,
     last: Option<Rc<Snapshot>>,
     modules: Vec<String>,
     module_ids: HashMap<String, usize>,
@@ -418,7 +670,7 @@ impl Builder {
         history: &mut dyn History,
         pos: usize,
         sha: &str,
-        pr: Option<u32>,
+        pr: Option<i64>,
         break_before: bool,
         kind: &str,
     ) -> Result<Pos, Error> {
@@ -434,6 +686,38 @@ impl Builder {
             kind: kind.to_string(),
             time: None,
         })
+    }
+
+    /// Removes all positions from `size` on. One commit selection belongs to each position after the first.
+    fn truncate(&mut self, history: &mut dyn History, size: usize) -> Result<(), Error> {
+        if size >= self.positions.len() {
+            return Ok(());
+        }
+        self.positions.truncate(size);
+        self.changes_at.truncate(size);
+        self.touched_at.truncate(size);
+        self.out_delta.truncate(size);
+        self.commit_selections.truncate(size.saturating_sub(1));
+        self.kept.retain(|&p, _| p < size);
+        self.tail_graphs.retain(|&p, _| p < size);
+        self.last = Some(self.graph_at(history, size - 1)?);
+        Ok(())
+    }
+
+    /// The graph at a position: a kept one, or built again.
+    fn graph_at(&mut self, history: &mut dyn History, pos: usize) -> Result<Rc<Snapshot>, Error> {
+        if let Some(g) = self.kept.get(&pos).or_else(|| self.tail_graphs.get(&pos)) {
+            return Ok(g.clone());
+        }
+        history.snapshot(&self.positions[pos].sha)
+    }
+
+    /// Gives a position of the local part a new kind, time and subject, for the same tree.
+    fn relabel(&mut self, pos: usize, w: &TailPos) {
+        self.positions[pos] = tail_position(pos, w);
+        if let Some(selection) = self.commit_selections.get_mut(pos - 1) {
+            selection.label = w.subject.clone();
+        }
     }
 
     /// Adds one position: its graph, and the changes from the position before.

@@ -1,0 +1,410 @@
+//! `larch serve --repo DIR`: the live server. It binds to 127.0.0.1 only and answers only requests whose Host header
+//! names this machine.
+//!
+//! ```text
+//! GET  /api/timeline     the timeline now
+//! GET  /api/status       the key, auto-refresh, stale, indexing, the last check on GitHub, the sync state, ticks
+//! GET  /api/events       server-sent events: status, updated (the data changed), stale (GitHub changed)
+//! POST /api/refresh      build everything again now
+//! POST /api/autorefresh  body `true` or `false`: build again when GitHub changes, or only mark the data stale
+//! POST /api/snapshot     keep the working tree now as a snapshot (the button on the page, or a hook)
+//! GET  /*                the UI
+//! ```
+//!
+//! One thread owns the live state: it builds the timeline, checks HEAD and the working tree at each tick, and runs
+//! the commands of the requests. Requests read the last published timeline and status. Another thread checks GitHub.
+
+use crate::cache::DirCache;
+use crate::clock;
+use crate::git::Git;
+use crate::live::{self, Live, Options, Remote};
+use crate::serve::{
+    Body, Reply, embedded, file, host_of, local_host, open_browser, path_of, read_only, send, ui_build, warn_without_ui,
+};
+use crate::server_file::ServerFile;
+use larch_core::{Cache, Error, NoCache};
+use serde_json::{Value, json};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+pub struct Settings {
+    pub port: u16,
+    pub open: bool,
+    /// How often GitHub is checked.
+    pub interval: Duration,
+    /// How often HEAD and the working tree are checked.
+    pub tick: Duration,
+}
+
+/// The work that a request asks of the thread that owns the live state.
+enum Command {
+    Refresh,
+    Snapshot(Sender<Result<bool, String>>),
+}
+
+#[derive(Default)]
+struct State {
+    timeline: Option<Arc<[u8]>>,
+    key: Value,
+    sync: Value,
+    auto_refresh: bool,
+    stale: bool,
+    indexing: bool,
+    last_check: String,
+    problem: Option<String>,
+    ticks: u64,
+    remote: Remote,
+}
+
+struct Shared {
+    state: Mutex<State>,
+    /// One sender for each open event stream.
+    clients: Mutex<Vec<Sender<String>>>,
+    commands: Sender<Command>,
+    quiet_seconds: u64,
+    ui: Option<String>,
+}
+
+impl Shared {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn status(&self) -> Value {
+        let s = self.state();
+        let mut status = json!({
+            "key": s.key,
+            "autoRefresh": s.auto_refresh,
+            "stale": s.stale,
+            "indexing": s.indexing,
+            "lastCheck": s.last_check,
+            "quietSeconds": self.quiet_seconds,
+            "ticks": s.ticks,
+        });
+        if let Some(problem) = &s.problem {
+            status["problem"] = json!(problem);
+        }
+        if !s.sync.is_null() {
+            status["sync"] = s.sync.clone();
+        }
+        if let Some(ui) = &self.ui {
+            status["ui"] = json!(ui);
+        }
+        status
+    }
+
+    /// Sends an event to all open event streams, and forgets the streams that are closed.
+    fn broadcast(&self, event: &str, data: &Value) {
+        let message = format!("event: {event}\ndata: {data}\n\n");
+        self.clients.lock().unwrap_or_else(|e| e.into_inner()).retain(|c| c.send(message.clone()).is_ok());
+    }
+
+    fn broadcast_status(&self) {
+        let status = self.status();
+        self.broadcast("status", &status);
+    }
+
+    /// Makes the timeline of `live` the one that requests get.
+    fn publish(&self, live: &Live) -> Result<(), Error> {
+        let data = live.data();
+        let timeline: Arc<[u8]> = serde_json::to_vec(data)?.into();
+        let key = serde_json::to_value(&data.key)?;
+        let sync = serde_json::to_value(&data.sync)?;
+        let mut s = self.state();
+        s.timeline = Some(timeline);
+        s.key = key;
+        s.sync = sync;
+        s.remote = live.remote();
+        Ok(())
+    }
+
+    /// Tells the pages that the data changed: the key, then the status.
+    fn announce(&self) {
+        let key = self.state().key.clone();
+        self.broadcast("updated", &key);
+        self.broadcast_status();
+    }
+}
+
+/// Serves the live timeline of the working tree at `repo` until the process stops. When a server for it runs
+/// already, opens its page instead.
+pub fn run(repo: &Path, options: Options, settings: Settings) -> Result<(), Error> {
+    let server_file = ServerFile::of(&Git::new(repo))?;
+    if let Some(running) = server_file.running() {
+        println!("larch already serves {} at {}", repo.display(), running.url());
+        if settings.open {
+            open_browser(&running.url());
+        }
+        return Ok(());
+    }
+    let server = tiny_http::Server::http(("127.0.0.1", settings.port))
+        .map_err(|e| format!("cannot listen on port {}: {e}", settings.port))?;
+    let port = server.server_addr().to_ip().map_or(settings.port, |a| a.port());
+    // Listen first, so that the file names this server while the first build runs.
+    server_file.write(port, repo)?;
+    let on_stop = server_file.clone();
+    ctrlc::set_handler(move || {
+        on_stop.remove();
+        std::process::exit(130);
+    })
+    .map_err(|e| format!("cannot handle Ctrl-C: {e}"))?;
+    let result = serve(server, port, repo.to_path_buf(), options, settings);
+    server_file.remove();
+    result
+}
+
+fn serve(
+    server: tiny_http::Server,
+    port: u16,
+    repo: PathBuf,
+    options: Options,
+    settings: Settings,
+) -> Result<(), Error> {
+    warn_without_ui();
+    let (commands, received) = mpsc::channel();
+    let shared = Arc::new(Shared {
+        state: Mutex::new(State { auto_refresh: true, ..State::default() }),
+        clients: Mutex::new(Vec::new()),
+        commands,
+        quiet_seconds: options.quiet.as_secs(),
+        ui: ui_build(),
+    });
+    let (ready, first_build) = mpsc::channel::<Result<(), String>>();
+    let owner = Arc::clone(&shared);
+    let tick = settings.tick;
+    std::thread::spawn(move || {
+        let dir_cache = DirCache::from_env();
+        let cache: &dyn Cache = match &dir_cache {
+            Some(c) => c,
+            None => &NoCache,
+        };
+        let built = Live::new(&repo, cache, options).and_then(|mut live| {
+            live.rebuild()?;
+            owner.publish(&live)?;
+            Ok(live)
+        });
+        match built {
+            Ok(mut live) => {
+                let _ = ready.send(Ok(()));
+                work(&mut live, &owner, received, tick);
+            }
+            Err(e) => {
+                let _ = ready.send(Err(e.to_string()));
+            }
+        }
+    });
+    match first_build.recv() {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => return Err(e.into()),
+        Err(_) => return Err("the first build stopped".into()),
+    }
+    let checker = Arc::clone(&shared);
+    let interval = settings.interval;
+    std::thread::spawn(move || check_github(&checker, interval));
+
+    let url = format!("http://127.0.0.1:{port}/");
+    println!("Serving {url} (auto-refresh every {} s). Stop with Ctrl-C.", settings.interval.as_secs());
+    if settings.open {
+        open_browser(&url);
+    }
+    for request in server.incoming_requests() {
+        let shared = Arc::clone(&shared);
+        std::thread::spawn(move || handle(request, &shared));
+    }
+    Ok(())
+}
+
+/// The loop of the thread that owns the live state: the commands of requests, and a check at each tick.
+fn work(live: &mut Live, shared: &Shared, commands: Receiver<Command>, tick: Duration) {
+    let mut next = Instant::now() + tick;
+    loop {
+        match commands.recv_timeout(next.saturating_duration_since(Instant::now())) {
+            Ok(Command::Refresh) => rebuild(live, shared),
+            Ok(Command::Snapshot(reply)) => {
+                let result = live.keep_snapshot().map_err(|e| e.to_string());
+                if result == Ok(true) {
+                    publish_or_report(live, shared);
+                }
+                let _ = reply.send(result);
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                check_work_tree(live, shared);
+                shared.state().ticks += 1;
+                next = Instant::now() + tick;
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+    }
+}
+
+/// Checks HEAD and the working tree. Only the new positions at the end are built.
+fn check_work_tree(live: &mut Live, shared: &Shared) {
+    if live.needs_rebuild() {
+        // Another branch: maybe another pull request. The page shows "Indexing…", and a failure.
+        println!("another branch is checked out, building again");
+        rebuild(live, shared);
+        return;
+    }
+    let started = Instant::now();
+    match live.tick() {
+        Ok(true) => {
+            publish_or_report(live, shared);
+            let data = live.data();
+            let last = data.positions.last().map_or("", |p| p.subject.as_str());
+            println!("local: {} positions, {last} ({} ms)", data.positions.len(), started.elapsed().as_millis());
+        }
+        Ok(false) => {}
+        Err(e) => {
+            println!("local update failed: {e}");
+            shared.state().problem = Some(e.to_string());
+        }
+    }
+}
+
+fn publish_or_report(live: &Live, shared: &Shared) {
+    match shared.publish(live) {
+        Ok(()) => shared.announce(),
+        Err(e) => shared.state().problem = Some(e.to_string()),
+    }
+}
+
+/// Builds everything again. The page shows "Indexing…" while it runs.
+fn rebuild(live: &mut Live, shared: &Shared) {
+    shared.state().indexing = true;
+    shared.broadcast_status();
+    match live.rebuild().and_then(|()| shared.publish(live)) {
+        Ok(()) => {
+            {
+                let mut s = shared.state();
+                s.stale = false;
+                s.problem = None;
+            }
+            let key = shared.state().key.clone();
+            shared.broadcast("updated", &key);
+        }
+        Err(e) => {
+            println!("refresh failed: {e}");
+            shared.state().problem = Some(e.to_string());
+        }
+    }
+    shared.state().indexing = false;
+    shared.broadcast_status();
+}
+
+/// Checks GitHub at each interval. On a change: builds again when auto-refresh is on, else marks the data stale.
+fn check_github(shared: &Shared, interval: Duration) {
+    loop {
+        std::thread::sleep(interval);
+        let remote = shared.state().remote.clone();
+        match live::remote_changed(&remote) {
+            Ok(changed) => {
+                let (refresh, stale) = {
+                    let mut s = shared.state();
+                    s.last_check = clock::iso(std::time::SystemTime::now(), true);
+                    s.problem = None;
+                    let refresh = changed && s.auto_refresh && !s.indexing;
+                    let stale = changed && !s.auto_refresh && !s.stale;
+                    if stale {
+                        s.stale = true;
+                    }
+                    (refresh, stale)
+                };
+                if refresh {
+                    let _ = shared.commands.send(Command::Refresh);
+                }
+                if stale {
+                    let status = shared.status();
+                    shared.broadcast("stale", &status);
+                }
+            }
+            // For example: the pull request was closed, or GitHub cannot be reached. The data stays.
+            Err(e) => shared.state().problem = Some(e.to_string()),
+        }
+        shared.broadcast_status();
+    }
+}
+
+fn handle(mut request: tiny_http::Request, shared: &Shared) {
+    let host = host_of(&request);
+    if !local_host(host.as_deref()) {
+        return send(request, Reply::text(403, "not a local host name".into()));
+    }
+    let method = request.method().as_str().to_string();
+    let path = match path_of(request.url()) {
+        Ok(path) => path,
+        Err(reply) => return send(request, reply),
+    };
+    let get = read_only(&method);
+    let post = method == "POST";
+    let reply = match path.as_str() {
+        "/api/events" if get => return events(request, shared),
+        "/api/timeline" if get => match shared.state().timeline.clone() {
+            Some(timeline) => Reply::json(200, Body::Shared(timeline)),
+            None => Reply::text(503, "the first build runs".into()),
+        },
+        "/api/status" if get => Reply::json(200, Body::Text(shared.status().to_string())),
+        "/api/events" | "/api/timeline" | "/api/status" => Reply::wrong_method("GET, HEAD"),
+        "/api/refresh" if post => {
+            if !shared.state().indexing {
+                let _ = shared.commands.send(Command::Refresh);
+            }
+            Reply::json(202, Body::Text(shared.status().to_string()))
+        }
+        "/api/autorefresh" if post => {
+            let mut body = String::new();
+            let _ = request.as_reader().take(64).read_to_string(&mut body);
+            match body.trim() {
+                "true" | "false" => {
+                    shared.state().auto_refresh = body.trim() == "true";
+                    shared.broadcast_status();
+                    Reply::json(200, Body::Text(shared.status().to_string()))
+                }
+                _ => Reply::text(400, "body must be true or false".into()),
+            }
+        }
+        "/api/snapshot" if post => {
+            // A hook can send its input as the body; it is not used.
+            let _ = std::io::copy(&mut request.as_reader().take(1 << 20), &mut std::io::sink());
+            let (reply, answer) = mpsc::channel();
+            let _ = shared.commands.send(Command::Snapshot(reply));
+            match answer.recv() {
+                Ok(Ok(added)) => Reply::json(200, Body::Text(json!({ "added": added }).to_string())),
+                Ok(Err(e)) => Reply::text(500, e),
+                Err(_) => Reply::text(500, "the live state stopped".into()),
+            }
+        }
+        "/api/refresh" | "/api/autorefresh" | "/api/snapshot" => Reply::wrong_method("POST"),
+        p if p.starts_with("/api/") => Reply::text(404, format!("not found: {p}")),
+        p if get => file(p, &embedded),
+        _ => Reply::wrong_method("GET, HEAD"),
+    };
+    send(request, reply);
+}
+
+/// An event stream: the status first, then each event, and a comment every 15 s so that the connection stays open.
+fn events(request: tiny_http::Request, shared: &Shared) {
+    let (client, messages) = mpsc::channel::<String>();
+    let first = format!("event: status\ndata: {}\n\n", shared.status());
+    shared.clients.lock().unwrap_or_else(|e| e.into_inner()).push(client);
+    let mut out = request.into_writer();
+    let head =
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
+    if out.write_all(head.as_bytes()).and_then(|()| out.write_all(first.as_bytes())).and_then(|()| out.flush()).is_err()
+    {
+        return;
+    }
+    loop {
+        let message = match messages.recv_timeout(Duration::from_secs(15)) {
+            Ok(m) => m,
+            Err(RecvTimeoutError::Timeout) => ": keep-alive\n\n".to_string(),
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        // The page went away: the next broadcast forgets this stream.
+        if out.write_all(message.as_bytes()).and_then(|()| out.flush()).is_err() {
+            return;
+        }
+    }
+}

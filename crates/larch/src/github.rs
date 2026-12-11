@@ -63,6 +63,20 @@ pub fn list_open(slug: &str, bodies: bool) -> Result<Vec<Pr>, Error> {
     Ok(serde_json::from_slice(&out).map_err(|e| format!("gh pr list printed no list of PRs: {e}"))?)
 }
 
+/// The open pull request (not from a fork) whose head branch is `branch`, if there is one.
+pub fn open_pr_for_branch(slug: &str, branch: &str) -> Result<Option<u32>, Error> {
+    Ok(list_open(slug, false)?
+        .into_iter()
+        .find(|p| !p.is_cross_repository && p.head_ref_name == branch)
+        .map(|p| p.number))
+}
+
+/// True when a file named `gh` is in a folder on the PATH.
+pub fn installed() -> bool {
+    let name = if cfg!(windows) { "gh.exe" } else { "gh" };
+    std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(name).is_file()))
+}
+
 /// The branches that the stack search never walks through: the default branch and the protected branches of `slug`.
 /// The default branch comes from `origin/HEAD` (`local_default`) when the clone has it, else from gh. Neither call
 /// goes to `origin` through git, so none asks for a password.

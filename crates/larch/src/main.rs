@@ -1,15 +1,22 @@
 mod cache;
+mod clock;
 mod git;
 mod github;
+mod history;
 mod index;
+mod live;
+mod live_server;
 mod serve;
+mod server_file;
+mod worktree;
 
 use clap::{Parser, Subcommand};
 use larch_core::{Analyser, Cache, ChangeKind, Error, NoCache, Snapshot, kind};
 use larch_java::JavaAnalyser;
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 /// Shows the changes of a branch or a pull request stack as an architecture map with a timeline.
 #[derive(Parser)]
@@ -58,17 +65,54 @@ enum Command {
         #[arg(long, default_value = "timeline.json")]
         out: PathBuf,
     },
-    /// Serve a timeline file and the UI on 127.0.0.1, and open the page.
+    /// Serve the live timeline of a working tree, or a timeline file, and the UI on 127.0.0.1, and open the page.
+    ///
+    /// The live timeline is the stack of the open pull request of the checked-out branch, or the branch compared with
+    /// its base branch. Then come the commits that are not pushed and snapshots of the working tree. It follows
+    /// commits, branch switches and edits, and checks GitHub for new heads. One server runs for each working tree: a
+    /// second `serve` opens the page of the first.
     Serve {
-        /// The timeline file that `larch index` wrote.
+        /// A timeline file that `larch index` wrote, served as it is: no git, no live updates.
+        #[arg(long, conflicts_with_all = ["repo", "pr", "base", "no_local"])]
+        timeline: Option<PathBuf>,
+        /// The working tree. Default: the one that holds the current folder.
         #[arg(long)]
-        timeline: PathBuf,
+        repo: Option<PathBuf>,
+        /// Show the stack of this pull request. Default: the open pull request of the checked-out branch.
+        #[arg(long)]
+        pr: Option<u32>,
+        /// The branch that a branch with no pull request is compared with. Default: the nearest of origin/HEAD,
+        /// origin/dev, origin/main and origin/master.
+        #[arg(long)]
+        base: Option<String>,
         /// The port. 0 takes a free port.
         #[arg(long, default_value_t = 0)]
         port: u16,
+        /// Check GitHub for changes every this many seconds.
+        #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u64).range(1..))]
+        interval: u64,
+        /// Keep the working tree as a snapshot after this many seconds with no change. 0: only on request.
+        #[arg(long, default_value_t = 60)]
+        quiet: u64,
+        /// The quiet period in milliseconds, in place of --quiet (for tests).
+        #[arg(long, hide = true)]
+        quiet_ms: Option<u64>,
+        /// How often HEAD and the working tree are checked, in milliseconds (for tests).
+        #[arg(long, hide = true, default_value_t = 2000, value_parser = clap::value_parser!(u64).range(1..))]
+        tick_ms: u64,
+        /// Do not show the commits that are not pushed and the working tree.
+        #[arg(long)]
+        no_local: bool,
         /// Do not open the page in the browser.
         #[arg(long)]
         no_open: bool,
+    },
+    /// Ask the live server of the working tree to keep a snapshot of the working tree now. For a hook at the end of an
+    /// agent's turn: exits 0 also when no server runs.
+    Snapshot {
+        /// The working tree. Default: the one that holds the current folder.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
     },
 }
 
@@ -84,7 +128,35 @@ fn main() -> ExitCode {
             };
             with_cache(|cache| index::index(&repo, source, &out, cache)).map(|()| ExitCode::SUCCESS)
         }
-        Command::Serve { timeline, port, no_open } => serve::run(&timeline, port, !no_open).map(|()| ExitCode::SUCCESS),
+        Command::Serve { timeline: Some(timeline), port, no_open, .. } => {
+            serve::run(&timeline, port, !no_open).map(|()| ExitCode::SUCCESS)
+        }
+        Command::Serve {
+            timeline: None,
+            repo,
+            pr,
+            base,
+            port,
+            interval,
+            quiet,
+            quiet_ms,
+            tick_ms,
+            no_local,
+            no_open,
+        } => {
+            let quiet = quiet_ms.map_or(Duration::from_secs(quiet), Duration::from_millis);
+            let options = live::Options { pr, base, local: !no_local, quiet };
+            let settings = live_server::Settings {
+                port,
+                open: !no_open,
+                interval: Duration::from_secs(interval),
+                tick: Duration::from_millis(tick_ms),
+            };
+            working_tree(repo.unwrap_or_else(|| PathBuf::from(".")))
+                .and_then(|top| live_server::run(&top, options, settings))
+                .map(|()| ExitCode::SUCCESS)
+        }
+        Command::Snapshot { repo } => working_tree(repo).and_then(|top| snapshot_now(&top)),
     };
     match result {
         Ok(code) => code,
@@ -113,6 +185,23 @@ struct FactsOut<'a> {
 #[derive(Serialize)]
 struct FileOut<'a> {
     error: Option<&'a str>,
+}
+
+/// The top folder of the working tree that holds `dir`.
+fn working_tree(dir: PathBuf) -> Result<PathBuf, Error> {
+    let dir = std::path::absolute(&dir)?;
+    git::Git::top_level(&dir).ok_or_else(|| format!("{} is not in a git working tree", dir.display()).into())
+}
+
+/// Asks the live server of the working tree to keep a snapshot. Exit 0 also when no server runs.
+fn snapshot_now(repo: &Path) -> Result<ExitCode, Error> {
+    let Some(running) = server_file::ServerFile::of(&git::Git::new(repo))?.running() else {
+        eprintln!("snapshot: no larch server runs for {}", repo.display());
+        return Ok(ExitCode::SUCCESS);
+    };
+    let (status, body) = server_file::post(running.port, "/api/snapshot")?;
+    println!("{body}");
+    Ok(if status == 200 { ExitCode::SUCCESS } else { ExitCode::FAILURE })
 }
 
 /// Runs `f` with the cache in `LARCH_CACHE` or the user cache folder, or with no cache.

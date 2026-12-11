@@ -6,7 +6,7 @@
 //! ```
 //!
 //! A stored timeline has no live API: every other path is 404. Only GET and HEAD are answered, and only for a Host
-//! header that names this machine.
+//! header that names this machine. The parts that the live server shares are here too.
 
 use larch_core::Error;
 use std::path::Path;
@@ -17,15 +17,15 @@ mod ui {
 }
 
 /// One request: the method, the URL as the client sent it (path and query), and the Host header.
-struct Ask<'a> {
-    method: &'a str,
-    url: &'a str,
-    host: Option<&'a str>,
+pub(crate) struct Ask<'a> {
+    pub method: &'a str,
+    pub url: &'a str,
+    pub host: Option<&'a str>,
 }
 
 /// The body of a reply. The timeline and the UI files are shared, not copied for each request.
 #[derive(Debug, Clone)]
-enum Body {
+pub(crate) enum Body {
     Static(&'static [u8]),
     Shared(Arc<[u8]>),
     Text(String),
@@ -49,25 +49,59 @@ impl PartialEq for Body {
 
 /// The answer to one request.
 #[derive(Debug, PartialEq)]
-struct Reply {
-    status: u16,
-    content_type: &'static str,
-    cache_control: Option<&'static str>,
-    body: Body,
+pub(crate) struct Reply {
+    pub status: u16,
+    pub content_type: &'static str,
+    pub cache_control: Option<&'static str>,
+    /// The methods that the path takes, for a 405.
+    pub allow: Option<&'static str>,
+    pub body: Body,
 }
 
 impl Reply {
-    fn text(status: u16, text: String) -> Reply {
-        Reply { status, content_type: "text/plain; charset=utf-8", cache_control: None, body: Body::Text(text) }
+    pub fn text(status: u16, text: String) -> Reply {
+        Reply {
+            status,
+            content_type: "text/plain; charset=utf-8",
+            cache_control: None,
+            allow: None,
+            body: Body::Text(text),
+        }
+    }
+
+    pub fn json(status: u16, json: Body) -> Reply {
+        Reply { status, content_type: "application/json", cache_control: None, allow: None, body: json }
+    }
+
+    /// 405, with the methods that the path takes in `Allow`.
+    pub fn wrong_method(allow: &'static str) -> Reply {
+        Reply { allow: Some(allow), ..Reply::text(405, format!("{allow} only")) }
     }
 }
 
 /// The files of the UI, by their path below `ui/dist`.
-type Files = dyn Fn(&str) -> Option<&'static [u8]> + Send + Sync;
+pub(crate) type Files = dyn Fn(&str) -> Option<&'static [u8]> + Send + Sync;
 
 /// The embedded UI.
-fn embedded(path: &str) -> Option<&'static [u8]> {
+pub(crate) fn embedded(path: &str) -> Option<&'static [u8]> {
     ui::FILES.iter().find(|(name, _)| *name == path).map(|(_, bytes)| *bytes)
+}
+
+/// The name of the main script of the embedded UI (`index-HASH.js`). A page with another script reloads itself.
+pub(crate) fn ui_build() -> Option<String> {
+    let page = String::from_utf8_lossy(embedded("index.html")?).into_owned();
+    let start = page.find("assets/index-")? + "assets/".len();
+    let name: String = page[start..].chars().take_while(|&c| c != '"' && c != '/' && c != '\'').collect();
+    name.ends_with(".js").then_some(name)
+}
+
+/// Warns when the binary has no UI.
+pub(crate) fn warn_without_ui() {
+    if ui::FILES.is_empty() {
+        eprintln!(
+            "larch serve: this binary has no UI. Build it with `npm ci && npm run build` in ui/, then build larch."
+        );
+    }
 }
 
 /// Serves `timeline` until the process stops. Port 0 takes a free port. Prints the address, and opens it in the
@@ -80,11 +114,7 @@ pub fn run(timeline: &Path, port: u16, open: bool) -> Result<(), Error> {
     let server =
         tiny_http::Server::http(("127.0.0.1", port)).map_err(|e| format!("cannot listen on port {port}: {e}"))?;
     let port = server.server_addr().to_ip().map_or(port, |a| a.port());
-    if ui::FILES.is_empty() {
-        eprintln!(
-            "larch serve: this binary has no UI. Build it with `npm ci && npm run build` in ui/, then build larch."
-        );
-    }
+    warn_without_ui();
     let url = format!("http://127.0.0.1:{port}/");
     println!("Serving {url} (a stored timeline). Stop with Ctrl-C.");
     if open {
@@ -94,37 +124,47 @@ pub fn run(timeline: &Path, port: u16, open: bool) -> Result<(), Error> {
     for request in server.incoming_requests() {
         let timeline = Arc::clone(&timeline);
         std::thread::spawn(move || {
+            let host = host_of(&request);
             let method = request.method().as_str().to_string();
-            let host = request.headers().iter().find(|h| h.field.equiv("Host")).map(|h| h.value.as_str().to_string());
             let reply =
                 answer(&Ask { method: &method, url: request.url(), host: host.as_deref() }, &timeline, &embedded);
-            let mut headers = vec![header("Content-Type", reply.content_type)];
-            if let Some(cache) = reply.cache_control {
-                headers.push(header("Cache-Control", cache));
-            }
-            if reply.status == 405 {
-                headers.push(header("Allow", "GET, HEAD"));
-            }
-            // The length is known, so send it, not chunks. tiny_http leaves out the body for HEAD.
-            let length = reply.body.as_ref().len();
-            let body = std::io::Cursor::new(reply.body);
-            let response = tiny_http::Response::new(reply.status.into(), headers, body, Some(length), None)
-                .with_chunked_threshold(usize::MAX);
-            // The browser can close the connection first; there is nothing to do then.
-            let _ = request.respond(response);
+            send(request, reply);
         });
     }
     Ok(())
 }
 
-fn header(name: &str, value: &str) -> tiny_http::Header {
+/// The Host header of a request.
+pub(crate) fn host_of(request: &tiny_http::Request) -> Option<String> {
+    request.headers().iter().find(|h| h.field.equiv("Host")).map(|h| h.value.as_str().to_string())
+}
+
+/// Sends a reply. A 405 names the methods that the path takes.
+pub(crate) fn send(request: tiny_http::Request, reply: Reply) {
+    let mut headers = vec![header("Content-Type", reply.content_type)];
+    if let Some(cache) = reply.cache_control {
+        headers.push(header("Cache-Control", cache));
+    }
+    if let Some(allow) = reply.allow {
+        headers.push(header("Allow", allow));
+    }
+    // The length is known, so send it, not chunks. tiny_http leaves out the body for HEAD.
+    let length = reply.body.as_ref().len();
+    let body = std::io::Cursor::new(reply.body);
+    let response = tiny_http::Response::new(reply.status.into(), headers, body, Some(length), None)
+        .with_chunked_threshold(usize::MAX);
+    // The browser can close the connection first; there is nothing to do then.
+    let _ = request.respond(response);
+}
+
+pub(crate) fn header(name: &str, value: &str) -> tiny_http::Header {
     tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes()).expect("the header names and values are ASCII")
 }
 
 /// True for a Host header that names this machine: 127.0.0.1, localhost or [::1], with any port. A web page on another
 /// site can make the browser resolve its own name to 127.0.0.1 (DNS rebinding); its requests then carry that name.
 /// A request with no Host header does not come from a browser.
-fn local_host(host: Option<&str>) -> bool {
+pub(crate) fn local_host(host: Option<&str>) -> bool {
     let Some(host) = host else { return true };
     let name = match host.strip_prefix('[') {
         Some(rest) => rest.split_once(']').map_or("", |(name, _)| name),
@@ -138,24 +178,34 @@ fn answer(ask: &Ask, timeline: &Arc<[u8]>, files: &Files) -> Reply {
     if !local_host(ask.host) {
         return Reply::text(403, "not a local host name".into());
     }
-    if ask.method != "GET" && ask.method != "HEAD" {
-        return Reply::text(405, "GET or HEAD only".into());
+    if !read_only(ask.method) {
+        return Reply::wrong_method("GET, HEAD");
     }
-    let raw = ask.url.split(['?', '#']).next().unwrap_or("");
-    let Some(path) = decode(raw) else {
-        return Reply::text(400, "bad path".into());
+    let path = match path_of(ask.url) {
+        Ok(path) => path,
+        Err(reply) => return reply,
     };
-    if path.contains("..") {
-        return Reply::text(400, "bad path".into());
-    }
     if path == "/api/timeline" {
-        return Reply {
-            status: 200,
-            content_type: "application/json",
-            cache_control: None,
-            body: Body::Shared(Arc::clone(timeline)),
-        };
+        return Reply::json(200, Body::Shared(Arc::clone(timeline)));
     }
+    file(&path, files)
+}
+
+pub(crate) fn read_only(method: &str) -> bool {
+    method == "GET" || method == "HEAD"
+}
+
+/// The decoded path of a URL, without its query. A reply of 400 for a bad escape or a path with `..`.
+pub(crate) fn path_of(url: &str) -> Result<String, Reply> {
+    let raw = url.split(['?', '#']).next().unwrap_or("");
+    match decode(raw) {
+        Some(path) if !path.contains("..") => Ok(path),
+        _ => Err(Reply::text(400, "bad path".into())),
+    }
+}
+
+/// A file of the UI, with its type and cache rule.
+pub(crate) fn file(path: &str, files: &Files) -> Reply {
     let name = if path == "/" { "index.html" } else { path.trim_start_matches('/') };
     let Some(bytes) = files(name) else {
         if name == "index.html" {
@@ -172,7 +222,7 @@ fn answer(ask: &Ask, timeline: &Arc<[u8]>, files: &Files) -> Reply {
     } else {
         None
     };
-    Reply { status: 200, content_type: content_type(name), cache_control, body: Body::Static(bytes) }
+    Reply { status: 200, content_type: content_type(name), cache_control, allow: None, body: Body::Static(bytes) }
 }
 
 fn content_type(name: &str) -> &'static str {
@@ -206,7 +256,7 @@ fn decode(path: &str) -> Option<String> {
 }
 
 /// Opens `url` in the default browser. A failure only prints a message: the address is printed already.
-fn open_browser(url: &str) {
+pub(crate) fn open_browser(url: &str) {
     let mut command = if cfg!(target_os = "macos") {
         std::process::Command::new("open")
     } else if cfg!(windows) {

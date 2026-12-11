@@ -10,8 +10,8 @@ Larch shows the changes of a branch or a stack of pull requests as an architectu
 3. **`larch serve`** with a static timeline, and the UI. Done.
 4. Live mode, flows, proposals, the plugin, in parts:
    - 4a. **`larch index --pr`**: the stack of a pull request from GitHub, through `gh`. Done.
-   - 4b. `larch serve --repo`: live mode. The commits that are not pushed, snapshots of the working tree, the live
-     API, and a server file for each working tree.
+   - 4b. **`larch serve --repo`**: live mode. The commits that are not pushed, snapshots of the working tree, the live
+     API, and a server file for each working tree. Done.
    - 4c. Flows: hand-written descriptions of how something works, step by step, with the classes of each step.
    - 4d. Proposals: a planned architecture change, kept in versions, and compared with the code.
    - 4e. The launcher and the plugin for coding agents.
@@ -324,7 +324,7 @@ the size of the change; a click opens or closes a module or a package.
   without `nolive`, so it must find out by itself that the timeline is stored. A last test reads `/THIRD-PARTY.txt`.
   Run them with `npm run smoke` in `ui/`, after `npm run build` and `cargo build --release`. Chromium comes from
   `npx playwright install chromium`, once.
-- Not yet: the live API (`/api/status`, `/api/events`), flows and proposals. They come with step 4.
+- The live API is step 4b. Flows and proposals come with steps 4c and 4d.
 
 ## Step 4a: `larch index --pr`
 
@@ -371,3 +371,96 @@ its commit, are fetched from `origin`. Branch names come from GitHub, so each on
   the fetch (the clone stays whole, not shallow), the message for N from a fork, and the message of a failing `gh`.
   The clone is of an empty origin, so at first it has no `origin/HEAD`, and `gh` gives the default branch. Then
   `origin/HEAD` is set and `gh` has no answer for it. A protected branch in the middle of the stack cuts it.
+
+## Step 4b: `larch serve --repo`
+
+```
+larch serve [--repo DIR] [--pr N] [--base REF] [--port N] [--interval SECONDS] [--quiet SECONDS] [--no-local]
+            [--no-open]
+larch snapshot [--repo DIR]
+```
+
+`--repo` is the working tree that holds the current folder when it is absent; a subfolder serves its whole working
+tree. The timeline comes from one of three sources:
+
+- **A stack on GitHub.** `--pr N`, or else the open pull request whose head branch is checked out. The stack is found
+  as in step 4a. GitHub counts only when `origin` is on GitHub and `gh` is on the PATH; else every branch is a branch
+  with no pull request.
+- **The local part, after the stack.** When HEAD holds the head of the top pull request: the commits that are not
+  pushed (segment 0, kind `local`), then snapshots of the working tree (segment -1, kind `worktree`).
+- **A branch with no pull request.** Its commits from the merge base with the base branch, then the snapshots.
+  `--base REF`, or else the nearest of `origin/HEAD`, `origin/dev`, `origin/main` and `origin/master`: the one with the
+  fewest commits from the merge base to HEAD. `origin/HEAD` alone is not enough: in an old clone it can name an old
+  release branch. More than 300 commits means the wrong base, and stops the build with a message.
+
+The timeline then has `sync`: the checkout compared with the top pull request (`same`, `ahead`, `behind`, `diverged`,
+`unrelated`, or `no-pr`), with a sentence for the page. The local part shows only for `same` and `ahead`.
+
+### Snapshots of the working tree
+
+A snapshot is a real git commit that no branch points to. It is made with an index file of its own
+(`<git-dir>/larch/worktree/index`, a copy of the user's index, so git does not hash every file again): the user's
+index and working tree never change. Its parent is the snapshot before it, or HEAD, so the timeline treats it like
+any other commit.
+
+- The live snapshot is the working tree now (kind `live`). Only Java files count: a change to another file makes no
+  snapshot, and an edit that is undone ends the live snapshot.
+- It is kept (kind `snapshot`, "Snapshot N · HH:MM:SS" in local time) after `--quiet` seconds with no change (60; 0:
+  only on request), or on `POST /api/snapshot`. `larch snapshot` sends that POST to the server of the working tree,
+  so a hook at the end of an agent's turn can keep each turn. It exits 0 also when no server runs.
+- Snapshots belong to one HEAD. A commit or a checkout drops them, because the commits now hold the changes. Kept
+  snapshots are saved in `<git-dir>/larch/worktree/snapshots.json` (at most 500), so a switch back to a branch brings
+  them back.
+
+### The live server
+
+```text
+GET  /api/timeline     the timeline now
+GET  /api/status       key, autoRefresh, stale, indexing, lastCheck, problem, sync, quietSeconds, ticks, ui
+GET  /api/events       server-sent events: status, updated (the data changed; its data is the key), stale
+POST /api/refresh      build everything again now; 202 with the status
+POST /api/autorefresh  body "true" or "false"; 400 for any other body
+POST /api/snapshot     keep the working tree now; {"added": true} or {"added": false}
+GET  /*                the UI
+```
+
+- The same rules as step 3: 127.0.0.1 only, 403 for a `Host` that does not name this machine, 400 for `..`. A path
+  that changes state takes POST only, the others GET and HEAD only; a wrong method is 405 with `Allow`.
+- Each tick (`--tick-ms`, 2000 by default) checks HEAD and the working tree. A new commit or a new live snapshot
+  builds only the new positions at the end; the positions before stay, with their graphs. Another branch (with no
+  `--pr`) builds everything again, because the branch can have another pull request. After a failed build for a
+  branch, the next try waits 30 s. While git holds `index.lock` (a checkout, a rebase step), the tick waits.
+- Every `--interval` seconds (120) one `gh pr list` call checks GitHub: new heads, pull requests added or removed, or a
+  pull request for a branch that had none. With auto-refresh on, the server builds again; else it marks the data
+  stale and sends `stale`. A failure (no network, a closed pull request) keeps the data and shows in `problem`.
+- `ticks` counts the checks of the working tree, so a test can wait for a check that found nothing. `ui` names the
+  main script of the embedded UI, so an open tab can see a new build.
+- **One thread owns the live state**: git, the analyser and the timeline. It runs the commands of the requests
+  (refresh, snapshot) and the ticks, one at a time. Requests read the last timeline and status that it published, so
+  a request never waits on a build, except a snapshot, which waits for its answer. The check on GitHub runs in
+  another thread and asks the owner to build again.
+- An event stream starts with the status, and sends a comment every 15 s so that the connection stays open. `updated`
+  comes after the new data is published, so a page that asks for the timeline then gets the new one.
+
+### One server for each working tree
+
+`serve` listens first, then writes `<git-dir>/larch/server.json` (port, process ID, working tree, start time), then
+runs the first build. A second `serve` on the same working tree finds the running server there, prints its address,
+opens its page and exits 0. A file whose process is gone, or whose port does not answer, counts as no server. The
+server removes the file when it stops (also on Ctrl-C and SIGTERM). A linked working tree has its own git folder, so
+it has its own server.
+
+### Tests
+
+- Unit tests: snapshots (a change makes a live snapshot, `keep` keeps it, only Java files count, an undone edit ends
+  it, the quiet period keeps it, a new HEAD drops the snapshots and the old HEAD brings them back, the user's index
+  does not change), the server file (a dead process and a closed port are no server; only the file of this process
+  is removed), the answer of a POST, and the ISO times.
+- A black-box test (`crates/larch/tests/live.rs`) serves a clone whose origin is a plain folder (so no call goes to
+  GitHub): the first timeline (base, the commit that is not pushed, the working tree, with their segments and
+  selections), the server file, the rules of the API, an event stream (status first, `updated` after an edit), an
+  edit, `larch snapshot`, a commit, a second `serve`, and SIGTERM (the file goes; then `snapshot` exits 0 with a
+  message). A second test serves a branch at its base: one position, and the whole selection.
+- The golden tests of step 2b guard the timeline of `larch index`: the local part changed the timeline code, not its
+  output.
+

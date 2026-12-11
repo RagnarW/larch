@@ -51,6 +51,124 @@ impl Git {
         self.run(&args).map(|_| ())
     }
 
+    /// The top folder of the working tree that holds `dir`. `None` when `dir` is not in a working tree.
+    pub fn top_level(dir: &Path) -> Option<PathBuf> {
+        let output = Command::new("git").arg("-C").arg(dir).args(["rev-parse", "--show-toplevel"]).output().ok()?;
+        let top = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        (output.status.success() && !top.is_empty()).then(|| PathBuf::from(top))
+    }
+
+    /// The git folder of this working tree: `.git`, or the folder of a linked working tree.
+    pub fn git_dir(&self) -> Result<PathBuf, Error> {
+        Ok(PathBuf::from(self.run(&["rev-parse", "--absolute-git-dir"])?.trim()))
+    }
+
+    /// The path of a file in the git folder, for example `index`.
+    pub fn git_path(&self, name: &str) -> Result<PathBuf, Error> {
+        Ok(self.repo.join(self.run(&["rev-parse", "--git-path", name])?.trim()))
+    }
+
+    /// True when the repository has the commit.
+    pub fn has_commit(&self, sha: &str) -> bool {
+        self.resolve(sha).is_ok_and(|c| c.is_some())
+    }
+
+    /// HEAD as a commit SHA.
+    pub fn head(&self) -> Result<String, Error> {
+        Ok(self.run(&["rev-parse", "HEAD"])?.trim().to_string())
+    }
+
+    /// The checked-out branch, or `None` when HEAD is detached.
+    pub fn branch(&self) -> Option<String> {
+        let output = self.command().args(["symbolic-ref", "--quiet", "--short", "HEAD"]).output().ok()?;
+        let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        (output.status.success() && !name.is_empty()).then_some(name)
+    }
+
+    /// The short name of the branch that `origin/HEAD` points to, for example `origin/main`.
+    pub fn origin_head(&self) -> Option<String> {
+        let output =
+            self.command().args(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]).output().ok()?;
+        let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        (output.status.success() && !name.is_empty()).then_some(name)
+    }
+
+    /// The merge base, or `None` when the commits share no history.
+    pub fn merge_base_or_none(&self, a: &str, b: &str) -> Option<String> {
+        self.run(&["merge-base", a, b]).ok().map(|s| s.trim().to_string())
+    }
+
+    /// The number of commits on the first-parent chain from `from` (not included) to `to`.
+    pub fn first_parent_count(&self, from: &str, to: &str) -> Result<usize, Error> {
+        Ok(self.run(&["rev-list", "--first-parent", "--count", &format!("{from}..{to}")])?.trim().parse()?)
+    }
+
+    /// The SHA, subject and body of each commit on the first-parent chain from `from` (not included) to `to`, oldest
+    /// first. One git call.
+    pub fn first_parent_messages(&self, from: &str, to: &str) -> Result<Vec<(String, String, String)>, Error> {
+        let out =
+            self.run(&["log", "--first-parent", "--reverse", "--format=%H%x00%s%x00%b%x01", &format!("{from}..{to}")])?;
+        Ok(out
+            .split('\u{1}')
+            .filter_map(|record| {
+                let mut parts = record.trim_start().splitn(3, '\0');
+                let (sha, subject, body) = (parts.next()?, parts.next()?, parts.next()?);
+                (!sha.is_empty()).then(|| (sha.to_string(), subject.trim().to_string(), body.trim().to_string()))
+            })
+            .collect())
+    }
+
+    /// [commits only in `a`, commits only in `b`].
+    pub fn ahead_behind(&self, a: &str, b: &str) -> Result<(usize, usize), Error> {
+        let out = self.run(&["rev-list", "--left-right", "--count", &format!("{a}...{b}")])?;
+        let mut counts = out.split_whitespace().map(str::parse::<usize>);
+        match (counts.next(), counts.next()) {
+            (Some(Ok(left)), Some(Ok(right))) => Ok((left, right)),
+            _ => Err(format!("git rev-list --left-right printed {out}").into()),
+        }
+    }
+
+    /// The tree of a commit.
+    pub fn tree(&self, commit: &str) -> Result<String, Error> {
+        Ok(self.run(&["rev-parse", &format!("{commit}^{{tree}}")])?.trim().to_string())
+    }
+
+    /// True when the Java files of two trees are the same.
+    pub fn same_java(&self, a: &str, b: &str) -> bool {
+        a == b || self.command().args(["diff", "--quiet", a, b, "--", "*.java"]).status().is_ok_and(|s| s.success())
+    }
+
+    /// The changed Java files between two commits, one on each line: the status letter, then the path.
+    pub fn changed_java(&self, from: &str, to: &str) -> Result<String, Error> {
+        Ok(self.run(&["diff", "--name-status", from, to, "--", "*.java"])?.trim().replace('\t', " "))
+    }
+
+    /// Runs git with another index file, so that the user's index is never changed.
+    pub fn run_with_index(&self, index: &Path, args: &[&str]) -> Result<String, Error> {
+        let output = self.command().env("GIT_INDEX_FILE", index).args(args).output()?;
+        if !output.status.success() {
+            let message = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("git {} failed: {}", args.join(" "), message.trim()).into());
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    /// Makes a commit of `tree` on `parent` that no branch points to, with a fixed author.
+    pub fn commit_tree(&self, tree: &str, parent: &str, message: &str) -> Result<String, Error> {
+        let output = self
+            .command()
+            .args(["commit-tree", tree, "-p", parent, "-m", message])
+            .env("GIT_AUTHOR_NAME", "larch")
+            .env("GIT_AUTHOR_EMAIL", "larch@localhost")
+            .env("GIT_COMMITTER_NAME", "larch")
+            .env("GIT_COMMITTER_EMAIL", "larch@localhost")
+            .output()?;
+        if !output.status.success() {
+            return Err(format!("git commit-tree failed: {}", String::from_utf8_lossy(&output.stderr).trim()).into());
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    }
+
     /// Runs git and gives its output, or an error with its message.
     fn run(&self, args: &[&str]) -> Result<String, Error> {
         let output = self.command().args(args).output()?;
