@@ -57,6 +57,8 @@ kbd { font: 10.5px var(--font); border: 1px solid var(--line); border-radius: 3p
 #banner { display: flex; gap: 12px; align-items: center; justify-content: center; padding: 6px 16px;
   background: color-mix(in srgb, var(--sig) 18%, var(--bg)); border-bottom: 1px solid var(--line); }
 #banner[hidden] { display: none; }
+/* A stored timeline: no live updates, so no controls for them. */
+body.stored .actions .switch, body.stored #refresh, body.stored #keep, body.stored #banner { display: none; }
 
 /* ---------- timeline ---------- */
 #timeline { padding: 8px 16px 8px; border-bottom: 1px solid var(--line); user-select: none; }

@@ -3,3 +3,8 @@ Copyright 2026 Ragnar Wernersson
 
 vendor/tree-sitter-java/ holds the tree-sitter Java grammar, with changes. It is under the MIT license:
 Copyright (c) 2017 Ayman Nadeem. See vendor/tree-sitter-java/LICENSE.
+
+The binary embeds the UI (ui/dist), which bundles third-party packages: elkjs, under the Eclipse Public License 2.0
+(source: https://github.com/kieler/elkjs), and d3 packages, under the ISC license and, for d3-ease, the BSD 3-Clause
+license. ui/public/THIRD-PARTY.txt lists each package with its version, source and license text. `larch serve`
+serves that file at /THIRD-PARTY.txt.

@@ -1299,7 +1299,20 @@ function runKeyScript() {
   }, 600 * (keys.length + 1));
 }
 
+/**
+ * A stored timeline (`larch serve --timeline`) has no live API: /api/status is 404. Then the page asks for no live
+ * updates and hides the controls for them. `nolive` in the hash also turns the updates off, for stable screenshots.
+ */
+async function startLive() {
+  let stored = false;
+  try {
+    stored = (await fetch('/api/status', { cache: 'no-store' })).status === 404;
+  } catch { /* not reachable now: the event source says so and tries again */ }
+  document.body.classList.toggle('stored', stored);
+  if (!stored && !hashParams().has('nolive')) connectEvents();
+}
+
 setupControls();
 setupTrack();
-if (!hashParams().has('nolive')) connectEvents();
+void startLive();
 void load(false).then(runKeyScript);

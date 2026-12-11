@@ -11,6 +11,15 @@ fn main() {
     if dist.is_dir() {
         collect(&dist, &dist, &mut files);
         println!("cargo::rerun-if-changed={}", dist.display());
+        // A change to the UI source reaches the binary only through `npm run build`: say so.
+        let source = [root.join("ui/src"), root.join("ui/index.html")];
+        for path in &source {
+            println!("cargo::rerun-if-changed={}", path.display());
+        }
+        let built = modified(&dist.join("index.html"));
+        if source.iter().filter_map(|p| newest(p)).max() > built {
+            println!("cargo::warning=the UI source is newer than ui/dist: run `npm run build` in ui/ to embed it");
+        }
     } else {
         // Run again when the UI is built: npm run build writes ui/dist and changes the ui folder.
         println!("cargo::rerun-if-changed={}", root.join("ui").display());
@@ -34,6 +43,10 @@ fn main() {
 fn collect(base: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
     for entry in std::fs::read_dir(dir).expect("ui/dist can be read") {
         let path = entry.expect("ui/dist can be read").path();
+        // Hidden files (.DS_Store and the like) are not part of the build.
+        if path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) {
+            continue;
+        }
         if path.is_dir() {
             collect(base, &path, out);
         } else {
@@ -42,4 +55,16 @@ fn collect(base: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) {
             out.push((name, path.canonicalize().expect("the file exists")));
         }
     }
+}
+
+fn modified(path: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+/// The newest change time of a file, or of the files below a folder.
+fn newest(path: &Path) -> Option<std::time::SystemTime> {
+    if !path.is_dir() {
+        return modified(path);
+    }
+    std::fs::read_dir(path).ok()?.filter_map(|e| newest(&e.ok()?.path())).max()
 }

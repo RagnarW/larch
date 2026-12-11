@@ -5,15 +5,46 @@
 //! GET /*              the UI: the files of ui/dist, embedded in the binary at build time
 //! ```
 //!
-//! A stored timeline has no live API: every other path is 404.
+//! A stored timeline has no live API: every other path is 404. Only GET and HEAD are answered, and only for a Host
+//! header that names this machine.
 
 use larch_core::Error;
-use std::borrow::Cow;
 use std::path::Path;
 use std::sync::Arc;
 
 mod ui {
     include!(concat!(env!("OUT_DIR"), "/ui.rs"));
+}
+
+/// One request: the method, the URL as the client sent it (path and query), and the Host header.
+struct Ask<'a> {
+    method: &'a str,
+    url: &'a str,
+    host: Option<&'a str>,
+}
+
+/// The body of a reply. The timeline and the UI files are shared, not copied for each request.
+#[derive(Debug, Clone)]
+enum Body {
+    Static(&'static [u8]),
+    Shared(Arc<[u8]>),
+    Text(String),
+}
+
+impl AsRef<[u8]> for Body {
+    fn as_ref(&self) -> &[u8] {
+        match self {
+            Body::Static(b) => b,
+            Body::Shared(b) => b,
+            Body::Text(t) => t.as_bytes(),
+        }
+    }
+}
+
+impl PartialEq for Body {
+    fn eq(&self, other: &Body) -> bool {
+        self.as_ref() == other.as_ref()
+    }
 }
 
 /// The answer to one request.
@@ -22,12 +53,12 @@ struct Reply {
     status: u16,
     content_type: &'static str,
     cache_control: Option<&'static str>,
-    body: Cow<'static, [u8]>,
+    body: Body,
 }
 
 impl Reply {
     fn text(status: u16, text: String) -> Reply {
-        Reply { status, content_type: "text/plain; charset=utf-8", cache_control: None, body: text.into_bytes().into() }
+        Reply { status, content_type: "text/plain; charset=utf-8", cache_control: None, body: Body::Text(text) }
     }
 }
 
@@ -43,7 +74,8 @@ fn embedded(path: &str) -> Option<&'static [u8]> {
 /// browser when `open` is set.
 pub fn run(timeline: &Path, port: u16, open: bool) -> Result<(), Error> {
     let json = std::fs::read(timeline).map_err(|e| format!("cannot read {}: {e}", timeline.display()))?;
-    serde_json::from_slice::<serde::de::IgnoredAny>(&json)
+    // A timeline is a JSON object. Its fields are for the page; the server does not read them.
+    serde_json::from_slice::<std::collections::BTreeMap<String, serde::de::IgnoredAny>>(&json)
         .map_err(|e| format!("{} is not a timeline file: {e}", timeline.display()))?;
     let server =
         tiny_http::Server::http(("127.0.0.1", port)).map_err(|e| format!("cannot listen on port {port}: {e}"))?;
@@ -53,8 +85,7 @@ pub fn run(timeline: &Path, port: u16, open: bool) -> Result<(), Error> {
             "larch serve: this binary has no UI. Build it with `npm ci && npm run build` in ui/, then build larch."
         );
     }
-    // `nolive`: a stored timeline does not change, so the page does not ask for live updates.
-    let url = format!("http://127.0.0.1:{port}/#nolive");
+    let url = format!("http://127.0.0.1:{port}/");
     println!("Serving {url} (a stored timeline). Stop with Ctrl-C.");
     if open {
         open_browser(&url);
@@ -63,15 +94,22 @@ pub fn run(timeline: &Path, port: u16, open: bool) -> Result<(), Error> {
     for request in server.incoming_requests() {
         let timeline = Arc::clone(&timeline);
         std::thread::spawn(move || {
-            let reply = answer(request.url(), &timeline, &embedded);
-            // The length is known, so send it, not chunks.
-            let mut response = tiny_http::Response::from_data(reply.body.into_owned())
-                .with_status_code(reply.status)
-                .with_chunked_threshold(usize::MAX);
-            response.add_header(header("Content-Type", reply.content_type));
+            let method = request.method().as_str().to_string();
+            let host = request.headers().iter().find(|h| h.field.equiv("Host")).map(|h| h.value.as_str().to_string());
+            let reply =
+                answer(&Ask { method: &method, url: request.url(), host: host.as_deref() }, &timeline, &embedded);
+            let mut headers = vec![header("Content-Type", reply.content_type)];
             if let Some(cache) = reply.cache_control {
-                response.add_header(header("Cache-Control", cache));
+                headers.push(header("Cache-Control", cache));
             }
+            if reply.status == 405 {
+                headers.push(header("Allow", "GET, HEAD"));
+            }
+            // The length is known, so send it, not chunks. tiny_http leaves out the body for HEAD.
+            let length = reply.body.as_ref().len();
+            let body = std::io::Cursor::new(reply.body);
+            let response = tiny_http::Response::new(reply.status.into(), headers, body, Some(length), None)
+                .with_chunked_threshold(usize::MAX);
             // The browser can close the connection first; there is nothing to do then.
             let _ = request.respond(response);
         });
@@ -83,9 +121,27 @@ fn header(name: &str, value: &str) -> tiny_http::Header {
     tiny_http::Header::from_bytes(name.as_bytes(), value.as_bytes()).expect("the header names and values are ASCII")
 }
 
-/// The reply for a request URL (path and query, as the client sent it).
-fn answer(url: &str, timeline: &Arc<[u8]>, files: &Files) -> Reply {
-    let raw = url.split(['?', '#']).next().unwrap_or("");
+/// True for a Host header that names this machine: 127.0.0.1, localhost or [::1], with any port. A web page on another
+/// site can make the browser resolve its own name to 127.0.0.1 (DNS rebinding); its requests then carry that name.
+/// A request with no Host header does not come from a browser.
+fn local_host(host: Option<&str>) -> bool {
+    let Some(host) = host else { return true };
+    let name = match host.strip_prefix('[') {
+        Some(rest) => rest.split_once(']').map_or("", |(name, _)| name),
+        None => host.split(':').next().unwrap_or(""),
+    };
+    name == "127.0.0.1" || name.eq_ignore_ascii_case("localhost") || name == "::1"
+}
+
+/// The reply for one request.
+fn answer(ask: &Ask, timeline: &Arc<[u8]>, files: &Files) -> Reply {
+    if !local_host(ask.host) {
+        return Reply::text(403, "not a local host name".into());
+    }
+    if ask.method != "GET" && ask.method != "HEAD" {
+        return Reply::text(405, "GET or HEAD only".into());
+    }
+    let raw = ask.url.split(['?', '#']).next().unwrap_or("");
     let Some(path) = decode(raw) else {
         return Reply::text(400, "bad path".into());
     };
@@ -97,7 +153,7 @@ fn answer(url: &str, timeline: &Arc<[u8]>, files: &Files) -> Reply {
             status: 200,
             content_type: "application/json",
             cache_control: None,
-            body: timeline.to_vec().into(),
+            body: Body::Shared(Arc::clone(timeline)),
         };
     }
     let name = if path == "/" { "index.html" } else { path.trim_start_matches('/') };
@@ -116,7 +172,7 @@ fn answer(url: &str, timeline: &Arc<[u8]>, files: &Files) -> Reply {
     } else {
         None
     };
-    Reply { status: 200, content_type: content_type(name), cache_control, body: Cow::Borrowed(bytes) }
+    Reply { status: 200, content_type: content_type(name), cache_control, body: Body::Static(bytes) }
 }
 
 fn content_type(name: &str) -> &'static str {
@@ -126,6 +182,7 @@ fn content_type(name: &str) -> &'static str {
         Some("css") => "text/css; charset=utf-8",
         Some("svg") => "image/svg+xml",
         Some("json") => "application/json",
+        Some("txt") => "text/plain; charset=utf-8",
         _ => "application/octet-stream",
     }
 }
@@ -174,19 +231,24 @@ mod tests {
             "assets/index-1.js" => Some(b"let x;"),
             "assets/index-1.css" => Some(b"a{}"),
             "favicon.svg" => Some(b"<svg/>"),
+            "THIRD-PARTY.txt" => Some(b"elkjs"),
             _ => None,
         }
     }
 
+    fn ask(method: &str, url: &str, host: Option<&str>) -> Reply {
+        answer(&Ask { method, url, host }, &Arc::from(&b"{\"key\":1}"[..]), &files)
+    }
+
     fn get(url: &str) -> Reply {
-        answer(url, &Arc::from(&b"{\"key\":1}"[..]), &files)
+        ask("GET", url, Some("127.0.0.1:7000"))
     }
 
     #[test]
     fn the_timeline_is_the_file_as_it_is() {
         let r = get("/api/timeline");
         assert_eq!((r.status, r.content_type, r.cache_control), (200, "application/json", None));
-        assert_eq!(&*r.body, b"{\"key\":1}");
+        assert_eq!(r.body.as_ref(), b"{\"key\":1}");
         assert_eq!(get("/api/timeline?x=1").status, 200);
     }
 
@@ -202,6 +264,7 @@ mod tests {
         assert_eq!(js.content_type, "text/javascript; charset=utf-8");
         assert_eq!(js.cache_control, Some("public, max-age=31536000, immutable"));
         assert_eq!(get("/assets/index-1.css").content_type, "text/css; charset=utf-8");
+        assert_eq!(get("/THIRD-PARTY.txt").content_type, "text/plain; charset=utf-8");
         let svg = get("/favicon.svg");
         assert_eq!((svg.content_type, svg.cache_control), ("image/svg+xml", None));
     }
@@ -212,8 +275,30 @@ mod tests {
         assert_eq!(get("/api/status").status, 404);
         assert_eq!(get("/assets/../../etc/passwd").status, 400);
         assert_eq!(get("/..%2f..%2fetc/passwd").status, 400);
+        assert_eq!(get("/%2e%2e/%2E%2E/etc/passwd").status, 400);
         assert_eq!(get("/%zz").status, 400);
         assert_eq!(get("/%ff").status, 400);
+    }
+
+    #[test]
+    fn only_get_and_head_are_answered() {
+        assert_eq!(ask("HEAD", "/", None).status, 200);
+        for method in ["POST", "PUT", "DELETE", "OPTIONS"] {
+            assert_eq!(ask(method, "/api/timeline", None).status, 405, "{method}");
+        }
+    }
+
+    #[test]
+    fn only_local_host_names_are_answered() {
+        for host in ["localhost", "LOCALHOST:7000", "127.0.0.1", "127.0.0.1:7000", "[::1]", "[::1]:7000"] {
+            assert_eq!(ask("GET", "/", Some(host)).status, 200, "{host}");
+        }
+        for host in
+            ["evil.example", "evil.example:7000", "127.0.0.1.evil.example", "localhost.evil.example:7000", "[::1", ""]
+        {
+            assert_eq!(ask("GET", "/", Some(host)).status, 403, "{host}");
+        }
+        assert_eq!(ask("GET", "/", None).status, 200);
     }
 
     #[test]

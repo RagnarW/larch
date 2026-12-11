@@ -259,20 +259,31 @@ The fixture file holds the stack: `repo` (`owner/name`), `baseOid`, and `prs`, b
 larch serve --timeline FILE [--port N] [--no-open]
 ```
 
-It serves a timeline file that `larch index` wrote, and the UI, on 127.0.0.1. Port 0 (the default) takes a free port.
-It prints the address and opens it in the browser. A stored timeline does not change, so the address ends in
-`#nolive`: the page does not ask for live updates.
+It serves a timeline file that `larch index` wrote, and the UI, on 127.0.0.1 only. Port 0 (the default) takes a free
+port. It prints the address and opens it in the browser.
 
-- `GET /api/timeline`: the file, as it is. The file must be JSON; else `serve` stops with a message.
+- `GET /api/timeline`: the file, as it is, with its length. The file must be a JSON object; else `serve` stops with a
+  message.
 - `GET /` and `GET /index.html`: the page, with `Cache-Control: no-cache`, so an open tab does not keep the page of an
   older build. `GET /assets/*`: scripts and styles, cached for good, because their names change with each build.
+  `GET /THIRD-PARTY.txt`: the licenses of the packages that the UI bundles.
 - A path with `..` (also as `%2e%2e` or with `%2f`) is 400. Every other path is 404: a stored timeline has no live API.
+  The page asks `/api/status` first; a 404 tells it that no live updates come, and it hides the refresh controls.
+- Only GET and HEAD are answered; other methods are 405.
+- Only a `Host` header that names this machine (`127.0.0.1`, `localhost`, `[::1]`, with any port) is answered; other
+  names are 403. A web page on another site can make the browser resolve its own name to 127.0.0.1 (DNS rebinding),
+  and its requests then carry that name.
 
 ### The UI
 
 The UI is in `ui/`: TypeScript, Vite, elkjs for the layout, d3 for pan and zoom. `npm run build` writes `ui/dist`. The
-build script of the `larch` crate embeds `ui/dist` in the binary, so `larch serve` works from any folder. Build the
-UI first, then the binary. A binary built without `ui/dist` answers the page with 404 and says how to build the UI.
+build script of the `larch` crate embeds `ui/dist` in the binary (without hidden files), so `larch serve` works from
+any folder. Build the UI first, then the binary. The build warns when the UI source is newer than `ui/dist`. A binary
+built without `ui/dist` answers the page with 404 and says how to build the UI.
+
+The UI bundles elkjs (Eclipse Public License 2.0) and d3 packages (ISC, BSD 3-Clause). `npm run notices` writes their
+licenses and sources to `ui/public/THIRD-PARTY.txt`, which the build copies into `ui/dist`, so the binary carries them.
+Run it after a change to the dependencies of the UI. `NOTICE` names them too.
 
 The page shows one selection at a time: a pull request up to one of its commits, one commit, or the whole stack.
 The map has three levels: modules, the packages in them, and the classes in a package. The level of detail follows
@@ -286,18 +297,25 @@ the size of the change; a click opens or closes a module or a package.
   light and dark themes must both work.
 - **Short, plain text.** No emoji.
 - **Package names:** the first two names of a package are its prefix, the reverse domain name of its owner, and the
-  rest is its short name: `org.example.shop.order` shows as `shop.order` with the prefix `org.example`.
+  rest is its short name: `org.example.shop.order` shows as `shop.order` with the prefix `org.example`. This needs no
+  setting for any project. The cost: packages of two owners with the same rest (`org.example.core` and
+  `com.acme.core`) both show as `core` on a closed card. The open card, the tooltip and the details show the full
+  name, and the URL hash keeps the full name, so links stay exact.
 - The URL hash holds the state, so a link opens the same view: `#pr=102&c=4&mode=commit&lod=classes`. `noanim` turns
   off the animations, for stable screenshots.
 
 ### Tests
 
-- **The server:** unit tests of the answers (types, cache headers, 404, 400 for `..`), and a black-box test that
-  starts the binary on a free port and reads the timeline and the page over a socket (`crates/larch/tests/serve.rs`).
+- **The server:** unit tests of the answers (types, cache headers, 404, 400 for `..` and `%2e%2e`, 405 for other
+  methods, 403 for other host names), and black-box tests of the binary (`crates/larch/tests/serve.rs`): it reads the
+  timeline (with its length) and the page over a socket, it refuses a file that is not a JSON object within 10 s, and
+  it cannot be reached at an address outside loopback. That last test first proves, with a listener of its own on all
+  addresses, that such an address can be reached from the machine; else it skips.
 - **The UI:** Playwright smoke tests (`ui/e2e/`) serve the shop timeline with `target/release/larch` and check the
   main states: one pull request, one commit, the whole stack, the whole stack at class level. Each state must draw the
-  map, the timeline and the selection, with no error in the console, and saves a screenshot in `target/screenshots/`.
+  map, the timeline, the selection and the package names, hide the refresh controls, show no error in the console
+  (the 404 of `/api/status` is the expected answer), and save a screenshot in `target/screenshots/`. The page opens
+  without `nolive`, so it must find out by itself that the timeline is stored. A last test reads `/THIRD-PARTY.txt`.
   Run them with `npm run smoke` in `ui/`, after `npm run build` and `cargo build --release`. Chromium comes from
   `npx playwright install chromium`, once.
-- Not yet: the live API (`/api/status`, `/api/events`), flows and proposals. They come with step 4. The page still shows
-  the refresh controls, which a stored timeline does not use.
+- Not yet: the live API (`/api/status`, `/api/events`), flows and proposals. They come with step 4.

@@ -12,11 +12,14 @@ const timeline = path.resolve(process.env.TIMELINE ?? path.join(root, 'tests/tim
 const shotsDir = path.resolve(process.env.SHOTS_DIR ?? path.join(root, 'target/screenshots'));
 
 // The shop stack: #101 at positions 1-2, #102 at 3-4, #103 at 5-6.
+// No `nolive`: the page must find out by itself that a stored timeline has no live API. pkgs: the package names that
+// the map shows (the short name, after the prefix org.example).
 const STATES = [
-  { name: 'pr-101', hash: '#pr=101&nolive&noanim', label: /#101 Add an order cache/ },
-  { name: 'commit-4', hash: '#pr=102&c=4&mode=commit&nolive&noanim', label: /^[0-9a-f]{10} / },
-  { name: 'whole', hash: '#whole&nolive&noanim', label: /./ },
-  { name: 'whole-classes', hash: '#whole&lod=classes&nolive&noanim', label: /./ },
+  { name: 'pr-101', hash: '#pr=101&noanim', label: /#101 Add an order cache/, pkgs: ['core'] },
+  { name: 'commit-4', hash: '#pr=102&c=4&mode=commit&noanim', label: /^[0-9a-f]{10} /, pkgs: [] },
+  { name: 'whole', hash: '#whole&noanim', label: /./, pkgs: ['app', 'core', 'core.events', 'store', 'store.codec'] },
+  { name: 'whole-classes', hash: '#whole&lod=classes&noanim', label: /./,
+    pkgs: ['app', 'core', 'core.events', 'store', 'store.codec'] },
 ];
 
 let server: ChildProcess;
@@ -41,7 +44,10 @@ test.afterAll(() => {
 for (const s of STATES) {
   test(s.name, async ({ page }) => {
     const errors: string[] = [];
-    page.on('console', m => { if (m.type() === 'error') errors.push(m.text()); });
+    // The page asks /api/status to learn whether live updates come; on a stored timeline the 404 is the answer.
+    page.on('console', m => {
+      if (m.type() === 'error' && !m.location().url.endsWith('/api/status')) errors.push(m.text());
+    });
     page.on('pageerror', e => errors.push(e.message));
     await page.setViewportSize({ width: 1600, height: 1000 });
     await page.goto(base + s.hash);
@@ -54,7 +60,22 @@ for (const s of STATES) {
     await expect(page.locator('#flowview')).toBeHidden();
     await expect(page.locator('#plan')).toBeHidden();
     await expect(page.locator('#pane2')).toBeHidden();
+    // A stored timeline: no refresh controls, and no claim that the server cannot be reached.
+    await expect(page.locator('#refresh')).toBeHidden();
+    await expect(page.locator('.actions .switch')).toBeHidden();
+    await expect(page.locator('#status-text')).toHaveText('');
+    if (s.pkgs.length) {
+      const names = await page.locator('#canvas .pkg-name').allTextContents();
+      expect([...new Set(names)].sort()).toEqual(s.pkgs);
+    }
     await page.screenshot({ path: path.join(shotsDir, s.name + '.png') });
     expect(errors).toEqual([]);
   });
 }
+
+test('the binary serves the licenses of the bundled packages', async ({ request }) => {
+  const r = await request.get(base + 'THIRD-PARTY.txt');
+  expect(r.status()).toBe(200);
+  const text = await r.text();
+  for (const name of ['elkjs', 'd3-selection', 'd3-zoom', 'Eclipse Public License']) expect(text).toContain(name);
+});
