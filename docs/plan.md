@@ -332,25 +332,36 @@ the size of the change; a click opens or closes a module or a package.
 larch index --repo DIR --pr N [--out FILE]
 ```
 
-The repository name comes from the URL of the remote `origin` (`https://github.com/owner/name.git`,
-`git@github.com:owner/name.git`, or any URL with `github.com/owner/name`). One call,
+The repository name comes from the URL of the remote `origin`: `https://github.com/owner/name.git`,
+`ssh://git@github.com[:port]/owner/name.git`, `git@github.com:owner/name.git`, or a local path that ends in
+`github.com/owner/name.git` (tests use such a path in place of GitHub). The host must be `github.com` or
+`www.github.com`, in any case; any other host stops the index with a message. One call,
 `gh pr list -R owner/name --state open --limit 5000 --json ...,body`, gives all open pull requests with their
 descriptions. The stack is found from them with no more calls:
 
 - From pull request N it walks down while the base branch is the head branch of another open pull request, and up
   while another open pull request has the head branch as its base.
-- Pull requests from forks are left out: their branch names belong to another repository.
+- Pull requests from forks are left out: their branch names belong to another repository. When N itself is from a
+  fork, the index stops with a message.
+- The walk does not go through the default branch of `origin`. Example: an open pull request from `main` into a
+  release branch is not part of the stacks on `main`. The default branch comes from `origin/HEAD`, which `git clone`
+  sets. When it is absent, `git ls-remote --symref origin HEAD` gives it. When neither gives it, the walk has no such
+  stop.
 - Of two candidates it takes the first that `gh` lists and adds a warning to the timeline: "PR #1 has 2 PRs stacked
   on it (siblings); following #5", or "More than one open PR has head branch a; using #1".
 - A pull request that is not open, a cycle, and a failing `gh` stop the index with a message.
 
-Heads that the clone lacks, and the base of the bottom pull request, are fetched from `origin` by branch name. Then
-the index is the same as with a fixture file.
+The head branches whose commits the clone lacks, and the base branch of the bottom pull request when the clone lacks
+its commit, are fetched from `origin`. Branch names come from GitHub, so each one goes to git after `--` and as
+`refs/heads/<name>`: git never reads one as an option. Then the index is the same as with a fixture file.
 
 ### Tests
 
-- Unit tests of the URL rule and of the walk: down and up from any pull request, siblings, forks, two heads with one
-  name, a pull request that is not open, a cycle.
+- Unit tests of the URL rule (the accepted forms, and hosts that only look like GitHub) and of the walk: down and up
+  from any pull request, siblings, forks, N from a fork, two heads with one name, a pull request that is not open, a
+  cycle on the walk down and on the walk up, and the stop at the default branch.
 - A black-box test (`crates/larch/tests/github.rs`) builds an origin whose path holds `github.com/o/shop`, a clone that
-  lacks the head of the top pull request, and a fake `gh` first on the PATH. It checks the stack, the descriptions,
-  the links, the fetch, and the message of a failing `gh`.
+  lacks the heads of the two top pull requests, and a fake `gh` first on the PATH. The top head is named `--depth=1`,
+  and an open pull request goes from `main` into a release branch. It checks the stack, the descriptions, the links,
+  the fetch (the clone stays whole, not shallow), the message for N from a fork, and the message of a failing `gh`.
+  The clone is of an empty origin, so it has no `origin/HEAD`: the default branch comes from `ls-remote`.

@@ -1,5 +1,7 @@
 //! Black-box test of `larch index --pr`: a repository whose origin path holds `github.com/o/shop`, a fake `gh` first
-//! on the PATH, and the binary. The clone lacks the head of the top pull request, so the index must fetch it.
+//! on the PATH, and the binary. The clone lacks the heads of the two top pull requests, so the index must fetch them.
+//! The top head has a name that git would read as an option. An open pull request from `main` into a release branch
+//! must not join the stack.
 #![cfg(unix)]
 
 mod common;
@@ -47,6 +49,10 @@ fn index_pr_finds_the_stack_on_github_and_fetches_what_the_clone_lacks() {
     git(root.path(), &["clone", "-q", "-b", "feat/a", origin.to_str().expect("UTF-8"), "other"]);
     java(&other, "Index", "Cache cache;");
     branch(&other, "feat/b", "feat/a", "Add an index");
+    java(&other, "Stats", "Index index;");
+    git(&other, &["add", "."]);
+    git(&other, &["commit", "-q", "-m", "Add stats"]);
+    git(&other, &["push", "-q", "origin", "HEAD:refs/heads/--depth=1"]);
     let head = |b: &str| out(&origin, &["rev-parse", &format!("refs/heads/{b}")]);
 
     let pr = |number: u32, head_name: &str, base: &str, fork: bool| {
@@ -58,7 +64,11 @@ fn index_pr_finds_the_stack_on_github_and_fetches_what_the_clone_lacks() {
     };
     let bin = root.path().join("bin");
     std::fs::create_dir_all(&bin).expect("the bin folder");
+    let mut release = pr(4, "main", "main", false);
+    release["baseRefName"] = "release".into();
     let list = serde_json::json!([
+        pr(3, "--depth=1", "feat/b", false),
+        release,
         pr(2, "feat/b", "feat/a", false),
         pr(9, "feat/a", "main", true),
         pr(1, "feat/a", "main", false)
@@ -78,10 +88,10 @@ fn index_pr_finds_the_stack_on_github_and_fetches_what_the_clone_lacks() {
     .expect("gh is written");
     std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).expect("gh can run");
 
-    let index = |fail: bool| {
+    let index = |number: &str, fail: bool| {
         let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
         let mut command = Command::new(env!("CARGO_BIN_EXE_larch"));
-        command.args(["index", "--pr", "1", "--repo"]).arg(&work).arg("--out").arg(root.path().join("t.json"));
+        command.args(["index", "--pr", number, "--repo"]).arg(&work).arg("--out").arg(root.path().join("t.json"));
         command.env("PATH", path).env("LARCH_CACHE", root.path().join("cache"));
         if fail {
             command.env("GH_FAIL", "1");
@@ -89,22 +99,28 @@ fn index_pr_finds_the_stack_on_github_and_fetches_what_the_clone_lacks() {
         command.output().expect("larch runs")
     };
 
-    let failed = index(true);
+    let failed = index("1", true);
     assert!(!failed.status.success());
     assert!(String::from_utf8_lossy(&failed.stderr).contains("gh: no network"));
 
-    let done = index(false);
+    let fork = index("9", false);
+    assert!(!fork.status.success());
+    assert!(String::from_utf8_lossy(&fork.stderr).contains("PR #9 is from a fork: its branches are not in o/shop"));
+
+    let done = index("1", false);
     assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
     let t: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(root.path().join("t.json")).expect("the timeline"))
             .expect("JSON");
     assert_eq!(t["key"]["repo"], "o/shop");
-    assert_eq!(t["key"]["prs"], serde_json::json!([1, 2]));
-    assert_eq!(t["key"]["headOids"], serde_json::json!([head("feat/a"), head("feat/b")]));
+    assert_eq!(t["key"]["prs"], serde_json::json!([1, 2, 3]));
+    assert_eq!(t["key"]["headOids"], serde_json::json!([head("feat/a"), head("feat/b"), head("--depth=1")]));
+    assert_eq!(t["warnings"], serde_json::json!([]));
     assert_eq!(t["prs"][1]["description"], "About #2.");
     assert_eq!(t["prs"][1]["url"], "https://github.com/o/shop/pull/2");
     let subjects: Vec<&str> =
         t["positions"].as_array().expect("positions").iter().map(|p| p["subject"].as_str().unwrap_or("")).collect();
-    assert_eq!(subjects, ["Base", "Add a cache", "Add an index"]);
-    assert_eq!(out(&work, &["cat-file", "-t", &head("feat/b")]), "commit", "the head of #2 was fetched");
+    assert_eq!(subjects, ["Base", "Add a cache", "Add an index", "Add stats"]);
+    assert_eq!(out(&work, &["cat-file", "-t", &head("--depth=1")]), "commit", "the head of #3 was fetched");
+    assert_eq!(out(&work, &["rev-parse", "--is-shallow-repository"]), "false", "the branch name was not an option");
 }
