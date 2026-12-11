@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Larch</title>
+  <link rel="stylesheet" href="/src/style.css">
+</head>
+<body>
+  <header id="top">
+    <div class="title"><span class="brand">Larch</span><span id="stack-title"></span></div>
+    <div class="actions">
+      <span id="sync" hidden></span>
+      <button id="keep" type="button" hidden>Keep snapshot</button>
+      <span id="status-text"></span>
+      <label class="switch"><input type="checkbox" id="auto"> Auto-refresh</label>
+      <button id="refresh" type="button">Refresh</button>
+    </div>
+  </header>
+  <div id="banner" hidden>
+    <span>The stack on GitHub has changed.</span>
+    <button id="banner-refresh" type="button">Load the new version</button>
+  </div>
+  <section id="timeline" aria-label="Timeline">
+    <nav id="prs" aria-label="PRs and commits"></nav>
+    <div class="infobar">
+      <button id="timeline-info" type="button" aria-expanded="false" aria-controls="notes" title="Show the commit message and the PR description (M)"></button>
+      <div class="seg-ctl" id="view" title="The architecture map, a saved flow, or a proposal" hidden>
+        <button type="button" data-view="map">Map</button><button type="button" data-view="flow">Flow</button><button type="button" data-view="plan">Plan</button>
+      </div>
+      <select id="plan-pick" aria-label="Proposal" hidden></select>
+      <div class="seg-ctl" id="mode" title="One commit, or the PR from its base up to this commit (C)">
+        <button type="button" data-mode="commit">This commit</button><button type="button" data-mode="upto">PR up to this commit</button>
+      </div>
+      <div class="seg-ctl" id="lod" title="Level of detail">
+        <button type="button" data-lod="auto">Auto</button><button type="button" data-lod="modules">Modules</button><button type="button" data-lod="packages">Packages</button><button type="button" data-lod="classes">Classes</button>
+      </div>
+    </div>
+    <div id="notes" hidden></div>
+  </section>
+  <main>
+    <div class="stage">
+      <div class="pane"><svg id="canvas" class="map"></svg><span class="pane-label">Plan</span></div>
+      <div class="pane" id="pane2" hidden><svg id="canvas2" class="map"></svg><span class="pane-label">Code now</span></div>
+      <div id="busy" role="status" hidden>Loading…</div>
+      <div class="zoomhint">Scroll to zoom · drag to pan · <kbd>←</kbd><kbd>→</kbd> commits · <kbd>C</kbd> commit / PR so far · <kbd>W</kbd> whole stack · <kbd>M</kbd> text · <kbd>F</kbd> fit</div>
+    </div>
+    <div id="flowview" hidden>
+      <div class="flow-bar">
+        <select id="flow-pick" aria-label="Flow"></select>
+        <div class="seg-ctl" id="flow-path" title="The path through the flow" hidden></div>
+        <span id="flow-checked"></span>
+      </div>
+      <div id="flow-canvas"></div>
+    </div>
+    <aside id="panel">
+      <section id="summary"></section>
+      <section class="about">
+        <p>Boxes are Java packages inside their Maven module. An arrow points from a package to a package it uses, so
+          dependents sit above their dependencies. The squares in a package show what the selection did to its classes;
+          click a package to open it into those classes.</p>
+      </section>
+      <section class="controls">
+        <div class="btns">
+          <button id="b-open" type="button">Open all</button><button id="b-close" type="button">Close all</button><button id="b-fit" type="button">Fit</button>
+        </div>
+        <label><input type="checkbox" id="t-test"> Test classes</label>
+        <label><input type="checkbox" id="t-ctx"> Context-only packages</label>
+        <label title="Uses that moved between classes because of delegation, the same package, or a deleted class"><input type="checkbox" id="t-moves"> <span id="t-moves-label">Refactoring moves</span></label>
+      </section>
+      <section id="details"></section>
+      <section id="plan" hidden></section>
+      <section class="legend">
+        <h2>Legend</h2>
+        <div class="lg-grid">
+          <span><i class="chip k-ADDED"></i>added</span>
+          <span><i class="chip k-MOVED"></i>moved in</span>
+          <span><i class="chip k-SIG"></i>signature changed</span>
+          <span><i class="chip k-BODY"></i>body changed</span>
+          <span><i class="chip k-REMOVED"></i>removed</span>
+          <span><i class="chip k-ghost"></i>moved out</span>
+          <span><i class="chip k-NEWLY_USED"></i>newly used</span>
+          <span><i class="chip k-NO_LONGER_USED"></i>no longer used</span>
+          <span><i class="chip k-USE_MOVED"></i>use moved</span>
+          <span><i class="chip k-context"></i>context</span>
+          <span><i class="chip k-context test"></i>test class</span>
+        </div>
+        <div class="lg-edges">
+          <div><svg width="40" height="10"><line x1="2" y1="5" x2="38" y2="5" class="lg-added"/></svg>dependency added</div>
+          <div><svg width="40" height="10"><line x1="2" y1="5" x2="38" y2="5" class="lg-removed"/></svg>dependency removed</div>
+          <div><svg width="40" height="10"><line x1="2" y1="5" x2="38" y2="5" class="lg-added"/><line x1="2" y1="5" x2="38" y2="5" class="lg-mixed"/></svg>both added and removed</div>
+          <div><svg width="40" height="10"><line x1="2" y1="5" x2="38" y2="5" class="lg-same"/></svg>unchanged dependency</div>
+          <div><svg width="40" height="10"><line x1="2" y1="5" x2="38" y2="5" class="lg-moved"/></svg>class moved to another package</div>
+          <div class="lg-note">Labels on arrows count class dependencies: <b class="t-added">+added</b>
+            <b class="t-removed">−removed</b> <b class="t-same">unchanged</b>. Thicker = more.</div>
+          <div class="lg-note">Box border: dark = holds changed classes, <span class="t-related">purple</span> = only newly or
+            no longer used classes. A module card's bar shows the same kinds as the squares.</div>
+        </div>
+      </section>
+    </aside>
+  </main>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

@@ -1,0 +1,26 @@
+{
+  "name": "larch-ui",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "smoke": "playwright test --project=smoke"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@types/d3-selection": "3.0.11",
+    "@types/d3-transition": "3.0.9",
+    "@types/d3-zoom": "3.0.8",
+    "typescript": "7.0.2",
+    "vite": "8.3.8"
+  },
+  "dependencies": {
+    "d3-selection": "3.0.0",
+    "d3-transition": "3.0.1",
+    "d3-zoom": "3.0.0",
+    "elkjs": "0.9.3"
+  }
+}

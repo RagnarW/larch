@@ -7,7 +7,7 @@ Larch shows the changes of a branch or a stack of pull requests as an architectu
 1. **`larch facts`**: the types and the class-to-class edges of one commit of a Java repository. Done.
 2. **`larch changes`**, then **`larch index`**: the change events between two commits, then the timeline of a stack
    of pull requests (positions, change events, edge intervals, selections). Done, without flows and proposals.
-3. `larch serve` with a static timeline, and the UI.
+3. **`larch serve`** with a static timeline, and the UI. Done.
 4. Live mode, flows, proposals, the plugin.
 5. The incremental model: a graph that updates in place, and delta events to the UI.
 
@@ -252,3 +252,52 @@ The fixture file holds the stack: `repo` (`owner/name`), `baseOid`, and `prs`, b
   other values, scores too, must be the same.
 - **Scores** are rounded half up on the shortest decimal form, to 4 significant digits.
 - **Large repositories:** the timeline of a real stack, compared in the same way with an expected file.
+
+## Step 3: `larch serve`
+
+```
+larch serve --timeline FILE [--port N] [--no-open]
+```
+
+It serves a timeline file that `larch index` wrote, and the UI, on 127.0.0.1. Port 0 (the default) takes a free port.
+It prints the address and opens it in the browser. A stored timeline does not change, so the address ends in
+`#nolive`: the page does not ask for live updates.
+
+- `GET /api/timeline`: the file, as it is. The file must be JSON; else `serve` stops with a message.
+- `GET /` and `GET /index.html`: the page, with `Cache-Control: no-cache`, so an open tab does not keep the page of an
+  older build. `GET /assets/*`: scripts and styles, cached for good, because their names change with each build.
+- A path with `..` (also as `%2e%2e` or with `%2f`) is 400. Every other path is 404: a stored timeline has no live API.
+
+### The UI
+
+The UI is in `ui/`: TypeScript, Vite, elkjs for the layout, d3 for pan and zoom. `npm run build` writes `ui/dist`. The
+build script of the `larch` crate embeds `ui/dist` in the binary, so `larch serve` works from any folder. Build the
+UI first, then the binary. A binary built without `ui/dist` answers the page with 404 and says how to build the UI.
+
+The page shows one selection at a time: a pull request up to one of its commits, one commit, or the whole stack.
+The map has three levels: modules, the packages in them, and the classes in a package. The level of detail follows
+the size of the change; a click opens or closes a module or a package.
+
+- **The main view is the map.** A new view goes behind a tab or a toggle, and is off by default.
+- **No new control that is always visible.** Prefer the details panel, or a control that shows only in the view that
+  needs it.
+- **One meaning for each visual channel:** fill colour is the kind of change, the outline is the relation (newly used,
+  no longer used), grey and size are context, opacity is time. Colours come from the tokens in `ui/src/style.css`;
+  light and dark themes must both work.
+- **Short, plain text.** No emoji.
+- **Package names:** the first two names of a package are its prefix, the reverse domain name of its owner, and the
+  rest is its short name: `org.example.shop.order` shows as `shop.order` with the prefix `org.example`.
+- The URL hash holds the state, so a link opens the same view: `#pr=102&c=4&mode=commit&lod=classes`. `noanim` turns
+  off the animations, for stable screenshots.
+
+### Tests
+
+- **The server:** unit tests of the answers (types, cache headers, 404, 400 for `..`), and a black-box test that
+  starts the binary on a free port and reads the timeline and the page over a socket (`crates/larch/tests/serve.rs`).
+- **The UI:** Playwright smoke tests (`ui/e2e/`) serve the shop timeline with `target/release/larch` and check the
+  main states: one pull request, one commit, the whole stack, the whole stack at class level. Each state must draw the
+  map, the timeline and the selection, with no error in the console, and saves a screenshot in `target/screenshots/`.
+  Run them with `npm run smoke` in `ui/`, after `npm run build` and `cargo build --release`. Chromium comes from
+  `npx playwright install chromium`, once.
+- Not yet: the live API (`/api/status`, `/api/events`), flows and proposals. They come with step 4. The page still shows
+  the refresh controls, which a stored timeline does not use.

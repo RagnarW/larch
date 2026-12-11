@@ -1,6 +1,7 @@
 mod cache;
 mod git;
 mod index;
+mod serve;
 
 use clap::{Parser, Subcommand};
 use larch_core::{Analyser, Cache, ChangeKind, Error, NoCache, Snapshot, kind};
@@ -52,6 +53,18 @@ enum Command {
         #[arg(long, default_value = "timeline.json")]
         out: PathBuf,
     },
+    /// Serve a timeline file and the UI on 127.0.0.1, and open the page.
+    Serve {
+        /// The timeline file that `larch index` wrote.
+        #[arg(long)]
+        timeline: PathBuf,
+        /// The port. 0 takes a free port.
+        #[arg(long, default_value_t = 0)]
+        port: u16,
+        /// Do not open the page in the browser.
+        #[arg(long)]
+        no_open: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -61,6 +74,7 @@ fn main() -> ExitCode {
         Command::Index { repo, fixture, out } => {
             with_cache(|cache| index::index(&repo, &fixture, &out, cache)).map(|()| ExitCode::SUCCESS)
         }
+        Command::Serve { timeline, port, no_open } => serve::run(&timeline, port, !no_open).map(|()| ExitCode::SUCCESS),
     };
     match result {
         Ok(code) => code,

@@ -6,7 +6,7 @@ removes, one step of the stack at a time.
 
 Larch runs locally. The first language is Java.
 
-Status: early. Three commands work:
+Status: early. Four commands work:
 
 - `larch facts --repo DIR --at REV` prints the types and the class-to-class edges of one commit.
 - `larch changes --repo DIR --from REV --to REV` prints the change events between two commits: each type added,
@@ -14,16 +14,22 @@ Status: early. Three commands work:
 - `larch index --repo DIR --fixture FILE --out FILE` writes the timeline of a stack of pull requests: its
   positions, change events, edge intervals, and the types that each step, pull request and the whole stack touch,
   with the types near them.
+- `larch serve --timeline FILE` serves a timeline and the UI on 127.0.0.1 and opens it in the browser: the map of
+  one pull request, one commit, or the whole stack.
 
 The plan is in [docs/plan.md](docs/plan.md).
 
 ## Build and test
 
+The binary embeds the UI, so build the UI first (Node.js 22 or later):
+
 ```sh
+(cd ui && npm ci && npm run build)
 cargo build --release
 cargo test
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
+(cd ui && npx playwright install chromium && npm run smoke)
 ```
 
 ## License
