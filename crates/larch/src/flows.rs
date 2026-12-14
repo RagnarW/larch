@@ -1,0 +1,73 @@
+//! Flow files on disk, and `larch flow check`. The flows of a working tree are in `<working tree>/.larch/flows/`, one
+//! JSON file for each flow (the format: `docs/flows.md`).
+
+use crate::git::Git;
+use larch_core::flow::{Flow, FlowFiles, Window};
+use larch_core::{Analyser, Cache, Error};
+use larch_java::JavaAnalyser;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+/// The folder of the flow files, below the top of the working tree.
+pub const DIR: &str = ".larch/flows";
+
+/// The folder of the flows of the working tree at `repo`.
+pub fn dir_of(repo: &Path) -> PathBuf {
+    repo.join(DIR)
+}
+
+/// The JSON files in `dir`, in file name order, each read as a flow. No folder gives no files.
+pub fn read(dir: &Path) -> Vec<(String, Result<Flow, String>)> {
+    let Ok(list) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut files: Vec<PathBuf> =
+        list.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
+    files.sort();
+    files
+        .into_iter()
+        .map(|path| {
+            let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            (name, load(&path).map_err(|e| e.to_string()))
+        })
+        .collect()
+}
+
+/// The flow files of `dir`, with the history window `window` (None: the default window).
+pub fn files(dir: &Path, window: Option<Window>) -> FlowFiles {
+    FlowFiles { files: read(dir), window }
+}
+
+fn load(path: &Path) -> Result<Flow, Error> {
+    Ok(serde_json::from_str(&std::fs::read_to_string(path)?)?)
+}
+
+/// `larch flow check`: prints the counts, or each problem on a line of its own. Exit 0 when there is no problem.
+pub fn check(repo: &Path, file: &Path, at: &str, cache: &dyn Cache) -> Result<ExitCode, Error> {
+    let flow = load(file).map_err(|e| format!("cannot read the flow file {}: {e}", file.display()))?;
+    let mut git = Git::new(repo);
+    let Some(commit) = git.resolve(at)? else {
+        eprintln!("flow check: no commit {at} in {}", repo.display());
+        return Ok(ExitCode::FAILURE);
+    };
+    let files = git.files(&commit)?;
+    let snapshot = JavaAnalyser::default().analyse(&files, &mut git, cache)?;
+    let mut problems = flow.problems(&|fqn| snapshot.types.contains_key(fqn));
+    let checked = flow.checked_at.as_deref().unwrap_or("");
+    if checked.is_empty() || !git.has_commit(checked) {
+        problems.push(format!("checkedAt: no commit '{checked}' in {}", repo.display()));
+    }
+    if !problems.is_empty() {
+        let name = file.file_name().map_or_else(|| file.display().to_string(), |n| n.to_string_lossy().into_owned());
+        for p in &problems {
+            eprintln!("{name}: {p}");
+        }
+        return Ok(ExitCode::FAILURE);
+    }
+    println!(
+        "{}: {} steps, {} lanes, {} anchors resolve at {at}",
+        flow.id,
+        flow.steps.len(),
+        flow.lanes.len(),
+        flow.anchor_count()
+    );
+    Ok(ExitCode::SUCCESS)
+}

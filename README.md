@@ -6,7 +6,7 @@ removes, one step of the stack at a time.
 
 Larch runs locally. The first language is Java.
 
-Status: early. Four commands work:
+Status: early. These commands work:
 
 - `larch facts --repo DIR --at REV` prints the types and the class-to-class edges of one commit.
 - `larch changes --repo DIR --from REV --to REV` prints the change events between two commits: each type added,
@@ -22,6 +22,8 @@ Status: early. Four commands work:
   turn.
 - `larch serve --timeline FILE` serves a stored timeline instead: the map of one pull request, one commit, or the
   whole stack.
+- `larch flow check --file FILE` checks a flow: a description of how something works, step by step, with the classes
+  of each step. The flows in `.larch/flows/` show in the Flow tab of the page ([docs/flows.md](docs/flows.md)).
 
 The plan is in [docs/plan.md](docs/plan.md).
 

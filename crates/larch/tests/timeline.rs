@@ -1,11 +1,13 @@
 //! The timelines of fixture stacks, compared with their golden files. Each bundle in `tests/timeline/` holds a made-up
 //! repository; each `NAME.stack.json` a stack in it, and `NAME.timeline.json` the expected timeline:
-//! - `shop`: three pull requests: new, moved and removed types, uses that start, stop and move.
+//! - `shop`: three pull requests: new, moved and removed types, uses that start, stop and move. It has a flow
+//!   (`shop.flows/`), with a variant and drift.
 //! - `edge`: four pull requests: a merge commit, a pull request that is not restacked (its first position repeats a
 //!   commit), one with no commits, moves between packages, modules and test code, a kind change, a path outside ASCII.
 //! - `edge-top-empty`: the first three of them, so the top pull request has no commits.
 //!
-//! Black-box: the test clones the bundle and runs `larch index` on it.
+//! Black-box: the test clones the bundle and runs `larch index` on it, with the flows in `BUNDLE.flows/` (no folder: no
+//! flows).
 //!
 //! The compare first normalises both sides: type ids become FQNs, positions become SHAs, lists whose order means
 //! nothing become objects, and the fields that change from run to run go. Then all values must be the same.
@@ -136,14 +138,44 @@ fn normalise(mut d: Value) -> Value {
             context.insert(fqns[index(&r["type"])].clone(), r["score"].clone());
         }
         s["context"] = Value::Object(context);
-        let name = match id.strip_prefix("c:") {
-            Some(p) => format!("c:{}", at(&shas, p.parse::<usize>().unwrap())),
-            None => id,
-        };
-        selections.insert(name, s);
+        selections.insert(selection_name(&id, &shas), s);
     }
     d["selections"] = Value::Object(selections);
+
+    // Flows: the anchors of each step by position name, with FQNs; the touched steps by selection name.
+    for f in d.get_mut("flows").and_then(Value::as_array_mut).into_iter().flatten() {
+        for step in f["steps"].as_array_mut().unwrap() {
+            let mut anchors = Map::new();
+            for mut a in take(step, "anchors").as_array().cloned().unwrap() {
+                let sha = at(&shas, index(&take(&mut a, "pos")));
+                let resolved: Map<String, Value> = a["anchors"]
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .map(|(fqn, id)| (fqn.clone(), json!(fqns[index(id)])))
+                    .collect();
+                a["anchors"] = Value::Object(resolved);
+                anchors.insert(sha, a);
+            }
+            step["anchors"] = Value::Object(anchors);
+        }
+        let touched: Map<String, Value> = take(f, "touched")
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(id, t)| (selection_name(id, &shas), t.clone()))
+            .collect();
+        f["touched"] = Value::Object(touched);
+    }
     d
+}
+
+/// The name of a selection: a commit selection `c:N` gets the name of position N.
+fn selection_name(id: &str, shas: &[String]) -> String {
+    match id.strip_prefix("c:") {
+        Some(p) => format!("c:{}", at(shas, p.parse::<usize>().unwrap())),
+        None => id.to_string(),
+    }
 }
 
 /// One line for each leaf value: `/path/to/leaf = value`. An empty object or list is a leaf.
@@ -189,6 +221,8 @@ fn check(dir: &Path, root: &Path, bundle: &str, name: &str) -> Vec<String> {
         .arg(dir.join(format!("{name}.stack.json")))
         .arg("--out")
         .arg(&out)
+        .arg("--flows")
+        .arg(dir.join(format!("{bundle}.flows")))
         .env("LARCH_CACHE", root.join(".cache"))
         .output()
         .expect("larch runs");

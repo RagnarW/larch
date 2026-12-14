@@ -17,7 +17,7 @@ use crate::worktree::WorkTree;
 use larch_core::timeline::{self, Data, Pr, Sync, TailPos, Timeline};
 use larch_core::{Cache, Error};
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// More local commits than this means the wrong base branch: the timeline would take minutes to build.
@@ -59,6 +59,7 @@ pub struct Live<'a> {
     slug: Option<String>,
     /// The name in the key of the timeline: the repository on GitHub, or the folder.
     name: String,
+    flows_dir: PathBuf,
     options: Options,
     work: WorkTree,
     stops: Option<BTreeSet<String>>,
@@ -95,6 +96,7 @@ impl<'a> Live<'a> {
             git,
             slug,
             name,
+            flows_dir: crate::flows::dir_of(repo),
             options,
             work,
             stops: None,
@@ -372,6 +374,8 @@ impl<'a> Live<'a> {
             }
         }
         let timeline = self.timeline.as_mut().expect("the timeline is built");
+        // Read the flow files again: an edit of a flow shows at the next update.
+        timeline.set_flows(crate::flows::files(&self.flows_dir, None));
         timeline.set_local(&mut self.history, &branch, &diff_base, &tail, warnings, Some(sync))?;
         let mut data = timeline.data(&mut self.history, clock::now())?;
         data.stats.files_parsed = self.history.analyser.parsed.load(std::sync::atomic::Ordering::Relaxed);

@@ -1,5 +1,6 @@
 mod cache;
 mod clock;
+mod flows;
 mod git;
 mod github;
 mod history;
@@ -66,6 +67,9 @@ enum Command {
         /// The timeline file.
         #[arg(long, default_value = "timeline.json")]
         out: PathBuf,
+        /// The flow files. Default: `.larch/flows` in the repository.
+        #[arg(long)]
+        flows: Option<PathBuf>,
     },
     /// Serve the live timeline of a working tree, or a timeline file, and the UI on 127.0.0.1, and open the page.
     ///
@@ -109,6 +113,11 @@ enum Command {
         #[arg(long)]
         no_open: bool,
     },
+    /// Check flow files: hand-written descriptions of how something works, step by step, with the classes of each step.
+    Flow {
+        #[command(subcommand)]
+        command: FlowCommand,
+    },
     /// Ask the live server of the working tree to keep a snapshot of the working tree now. For a hook at the end of an
     /// agent's turn: exits 0 also when no server runs.
     Snapshot {
@@ -118,17 +127,35 @@ enum Command {
     },
 }
 
+#[derive(Subcommand)]
+enum FlowCommand {
+    /// Check a flow file: its size, kinds, lanes, steps, paths and `checkedAt`, and that each anchor is a type at a
+    /// commit. Prints the counts and exits 0, or prints each problem and exits 1.
+    Check {
+        /// The git repository.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// The flow file.
+        #[arg(long)]
+        file: PathBuf,
+        /// The commit at which the anchors must be types.
+        #[arg(long, default_value = "HEAD")]
+        at: String,
+    },
+}
+
 fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Command::Facts { repo, at } => facts(&repo, &at),
         Command::Changes { repo, from, to } => changes(&repo, &from, &to),
-        Command::Index { repo, pr, fixture, out } => {
+        Command::Index { repo, pr, fixture, out, flows } => {
             let source = match (pr, &fixture) {
                 (Some(n), _) => index::Source::Pr(n),
                 (None, Some(file)) => index::Source::Fixture(file),
                 (None, None) => unreachable!("clap requires --pr or --fixture"),
             };
-            with_cache(|cache| index::index(&repo, source, &out, cache)).map(|()| ExitCode::SUCCESS)
+            let flows = flows.unwrap_or_else(|| flows::dir_of(&repo));
+            with_cache(|cache| index::index(&repo, source, &out, &flows, cache)).map(|()| ExitCode::SUCCESS)
         }
         Command::Serve { timeline: Some(timeline), port, no_open, .. } => {
             serve::run(&timeline, port, !no_open).map(|()| ExitCode::SUCCESS)
@@ -157,6 +184,9 @@ fn main() -> ExitCode {
             working_tree(repo.unwrap_or_else(|| PathBuf::from(".")))
                 .and_then(|top| live_server::run(&top, options, settings))
                 .map(|()| ExitCode::SUCCESS)
+        }
+        Command::Flow { command: FlowCommand::Check { repo, file, at } } => {
+            with_cache(|cache| flows::check(&repo, &file, &at, cache))
         }
         Command::Snapshot { repo } => working_tree(repo).and_then(|top| snapshot_now(&top)),
     };

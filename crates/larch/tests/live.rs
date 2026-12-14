@@ -27,6 +27,30 @@ fn start_with(repo: &Path, cache: &Path, tick_ms: &str) -> Server {
     serve(command)
 }
 
+/// The SHA of a commit.
+fn rev(dir: &Path, name: &str) -> String {
+    let out = Command::new("git").arg("-C").arg(dir).args(["rev-parse", name]).output().expect("git runs");
+    String::from_utf8(out.stdout).expect("UTF-8").trim().to_string()
+}
+
+/// A flow with two steps: the store, then the cache, which keeps what it reads from the store.
+fn cache_flow(checked_at: &str) -> String {
+    serde_json::json!({
+        "id": "cache", "title": "Read through the cache", "checkedAt": checked_at,
+        "paths": [{"id": "main", "label": "Main", "default": true}],
+        "lanes": [{"id": "core", "name": "Core", "kind": "layer"}],
+        "steps": [
+            {"id": "store", "number": 1, "title": "Read the store", "lane": "core", "kind": "step",
+             "description": "The store reads the record.", "anchors": [{"fqn": "p.Store", "role": "primary"}]},
+            {"id": "keep", "number": 2, "title": "Keep the record", "lane": "core", "kind": "step",
+             "description": "The cache keeps it.",
+             "anchors": [{"fqn": "p.Cache", "role": "primary"}, {"fqn": "p.Store", "role": "secondary"}]}
+        ],
+        "handoffs": [{"from": "store", "to": "keep", "kind": "direct", "carries": "a record"}]
+    })
+    .to_string()
+}
+
 fn kinds(t: &Value) -> String {
     let list = t["positions"].as_array().expect("positions");
     list.iter().map(|p| p["kind"].as_str().unwrap_or("?")).collect::<Vec<_>>().join(",")
@@ -68,6 +92,9 @@ fn the_live_timeline_follows_edits_snapshots_and_commits() {
     let root = tempfile::tempdir().expect("a temp folder");
     let work = repository(root.path());
     let cache = root.path().join("cache");
+    let base = rev(&work, "main");
+    write(&work, ".larch/flows/cache.json", &cache_flow(&base));
+    write(&work, ".larch/flows/broken.json", "{");
     let mut server = start(&work, &cache);
     let port = server.port;
 
@@ -86,6 +113,22 @@ fn the_live_timeline_follows_edits_snapshots_and_commits() {
         assert!(t["selections"].get(id).is_some(), "the selection {id}");
     }
     assert!(has_type(&t, "p.Writer"), "the file that is not committed is on the timeline");
+
+    // The flows of the working tree: one that can be read, and a warning for the other.
+    let flows = t["flows"].as_array().expect("flows");
+    assert_eq!(flows.len(), 1);
+    assert_eq!(flows[0]["flow"]["id"], "cache");
+    let store = &flows[0]["steps"][0];
+    assert_eq!(store["history"][0]["subject"], "Base");
+    assert_eq!(store["history"][0]["new"], true, "the commit added the file");
+    assert_eq!(store["drift"], 0);
+    // The cache is not at the base, and the store is only a secondary anchor of this step: no history.
+    assert_eq!(flows[0]["steps"][1]["history"], serde_json::json!([]));
+    let fqn = |id: &Value| t["types"][id.as_u64().expect("an id") as usize]["fqn"].clone();
+    assert_eq!(fqn(&store["anchors"][0]["anchors"]["p.Store"]), "p.Store");
+    assert_eq!(flows[0]["touched"]["pr:0"], serde_json::json!(["keep"]), "the local commit adds the cache");
+    let warnings = t["warnings"].as_array().expect("warnings");
+    assert!(warnings.iter().any(|w| w.as_str().unwrap_or("").starts_with("The flow file broken.json cannot be read")));
     let file: Value =
         serde_json::from_slice(&std::fs::read(work.join(".git/larch/server.json")).expect("the server file"))
             .expect("JSON");

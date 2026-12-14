@@ -6,13 +6,14 @@ Larch shows the changes of a branch or a stack of pull requests as an architectu
 
 1. **`larch facts`**: the types and the class-to-class edges of one commit of a Java repository. Done.
 2. **`larch changes`**, then **`larch index`**: the change events between two commits, then the timeline of a stack
-   of pull requests (positions, change events, edge intervals, selections). Done, without flows and proposals.
+   of pull requests (positions, change events, edge intervals, selections). Done, without proposals.
 3. **`larch serve`** with a static timeline, and the UI. Done.
 4. Live mode, flows, proposals, the plugin, in parts:
    - 4a. **`larch index --pr`**: the stack of a pull request from GitHub, through `gh`. Done.
    - 4b. **`larch serve --repo`**: live mode. The commits that are not pushed, snapshots of the working tree, the live
      API, and a server file for each working tree. Done.
-   - 4c. Flows: hand-written descriptions of how something works, step by step, with the classes of each step.
+   - 4c. **Flows**: hand-written descriptions of how something works, step by step, with the classes of each step.
+     `larch flow check`, and the `flows` section of the timeline. Done.
    - 4d. Proposals: a planned architecture change, kept in versions, and compared with the code.
    - 4e. The launcher and the plugin for coding agents.
 5. The incremental model: a graph that updates in place, and delta events to the UI.
@@ -232,7 +233,7 @@ The fixture file holds the stack: `repo` (`owner/name`), `baseOid`, and `prs`, b
 - A type whose file moves to another module, or between main and test code, with the same content has no change
   event, so its type entry can keep the old module or test flag. This is a known gap of the rules.
 - `stats`: the types and edges at the top position, the files parsed and read from the cache, and the time.
-- Not yet: `flows`, `proposal`, `proposals` and `sync`.
+- `flows`: step 4c. `sync`: step 4b. Not yet: `proposal` and `proposals`.
 
 ### Context and related types
 
@@ -494,3 +495,32 @@ it has its own server.
 - The golden tests of step 2b guard the timeline of `larch index`: the local part changed the timeline code, not its
   output.
 
+## Step 4c: flows
+
+```
+larch flow check [--repo DIR] --file FILE [--at REV]
+larch index ... [--flows DIR]
+```
+
+The format, the check and the `flows` section are in [flows.md](flows.md).
+
+- Flow files are in `<working tree>/.larch/flows/`. `index` reads them from there, or from `--flows DIR`. Live mode
+  reads them again at each update of the timeline, so an edit of a flow shows at the next change of the working tree
+  or at a refresh.
+- The core (`larch-core/src/flow.rs`) reads the flow format, checks it, and builds the section. The history of the
+  files comes through the `History` trait (`log`, `has_commit`, `commit_time`), so the core still does no I/O.
+- The section is built after the edge intervals, from the kept graphs. An anchor that only a flow names gets a type
+  id then, so it is in `types` too.
+- The fields of a flow keep their names and their values. A field that is not in the format goes; a missing text
+  field is empty.
+
+### Tests
+
+- Unit tests: a good flow, each problem with its text, the size limits, the parse of the log (added files, renames),
+  and six months back (the end of a month, a leap year).
+- The `shop` golden of step 2b now has its flow (`tests/timeline/shop.flows/`), with a variant and drift. The
+  compare maps the anchors to FQNs by position, and the touched steps by selection.
+- `crates/larch/tests/flow.rs`: `flow check` on the `shop` flow (the counts), on a bad copy (each problem, and a
+  `checkedAt` that is not a commit), and at a commit that does not exist.
+- `crates/larch/tests/live.rs`: a flow in the working tree is on the live timeline, with its history, drift, anchors
+  and touched steps; a file that is not a flow gives a warning.

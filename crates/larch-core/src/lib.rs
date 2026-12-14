@@ -4,6 +4,7 @@
 //! can run natively and as WebAssembly.
 
 pub mod changes;
+pub mod flow;
 pub mod rank;
 pub mod timeline;
 

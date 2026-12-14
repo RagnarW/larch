@@ -143,6 +143,21 @@ impl Git {
         Ok(self.run(&["diff", "--name-status", from, to, "--", "*.java"])?.trim().replace('\t', " "))
     }
 
+    /// `git log` with the commits that changed `files`, for the log arguments `range`, newest first: for each commit a
+    /// line `\x01SHA\tDATE\tSUBJECT`, then the files with their status.
+    pub fn log_files(&self, files: &[&str], range: &[&str]) -> Result<String, Error> {
+        let mut args = vec!["log", "--format=%x01%H%x09%cs%x09%s", "--name-status"];
+        args.extend(range);
+        args.push("--");
+        args.extend(files);
+        self.run(&args)
+    }
+
+    /// The commit time of a commit, as an ISO time with its offset.
+    pub fn commit_time(&self, commit: &str) -> Result<String, Error> {
+        Ok(self.run(&["log", "-1", "--format=%cI", commit, "--"])?.trim().to_string())
+    }
+
     /// Runs git with another index file, so that the user's index is never changed.
     pub fn run_with_index(&self, index: &Path, args: &[&str]) -> Result<String, Error> {
         let output = self.command().env("GIT_INDEX_FILE", index).args(args).output()?;

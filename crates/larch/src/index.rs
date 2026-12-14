@@ -3,7 +3,8 @@
 use crate::git::Git;
 use crate::github;
 use crate::history::GitHistory;
-use larch_core::timeline::{self, Pr};
+use larch_core::flow::Window;
+use larch_core::timeline::{self, Pr, Timeline};
 use larch_core::{Cache, Error};
 use serde::Deserialize;
 use std::path::Path;
@@ -11,12 +12,15 @@ use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 /// A stack of pull requests in a file, so that an index needs no network: the repository name (`owner/name`) and the
-/// pull requests, bottom first.
+/// pull requests, bottom first. `history` pins the history window of the flows, so that the timeline does not change
+/// when the base branch moves.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Fixture {
     pub repo: String,
     pub base_oid: String,
+    #[serde(default)]
+    pub history: Option<Window>,
     pub prs: Vec<Pr>,
 }
 
@@ -37,7 +41,7 @@ fn from_github(git: &Git, start: u32, warnings: &mut Vec<String>) -> Result<Fixt
     let stops = github::stop_branches(&repo, git.default_branch())?;
     let prs = github::stack(&open, start, &repo, &stops, warnings)?;
     fetch_missing(git, &prs)?;
-    Ok(Fixture { repo, base_oid: prs[0].base_ref_oid.clone(), prs })
+    Ok(Fixture { repo, base_oid: prs[0].base_ref_oid.clone(), history: None, prs })
 }
 
 /// Fetches from `origin` the head branches whose commits the clone lacks, and the base branch of the bottom pull
@@ -54,8 +58,8 @@ pub fn fetch_missing(git: &Git, prs: &[Pr]) -> Result<(), Error> {
     if fetch.is_empty() { Ok(()) } else { git.fetch(&fetch) }
 }
 
-/// Builds the timeline of a stack and writes it to `out` as JSON.
-pub fn index(repo: &Path, source: Source, out: &Path, cache: &dyn Cache) -> Result<(), Error> {
+/// Builds the timeline of a stack, with the flows in `flows`, and writes it to `out` as JSON.
+pub fn index(repo: &Path, source: Source, out: &Path, flows: &Path, cache: &dyn Cache) -> Result<(), Error> {
     let started = Instant::now();
     let git = Git::new(repo);
     let mut warnings = Vec::new();
@@ -70,7 +74,12 @@ pub fn index(repo: &Path, source: Source, out: &Path, cache: &dyn Cache) -> Resu
         return Err(format!("the repository {} lacks the commits {}", repo.display(), missing.join(", ")).into());
     }
     let mut history = GitHistory::new(git, cache);
-    let mut data = timeline::build(&mut history, &fixture.repo, &fixture.prs, warnings, crate::clock::now())?;
+    let first = fixture.prs.first().ok_or("the stack has no pull requests")?;
+    let segments = timeline::segments(&mut history, &first.base_ref_oid, &fixture.prs, &mut warnings)?;
+    let (bottom, net_base) = (segments[0].chain_base.clone(), segments[0].base.clone());
+    let mut timeline = Timeline::remote(&mut history, &fixture.repo, &segments, &bottom, &net_base, warnings)?;
+    timeline.set_flows(crate::flows::files(flows, fixture.history));
+    let mut data = timeline.data(&mut history, crate::clock::now())?;
     data.stats.index_millis = started.elapsed().as_millis() as u64;
     data.stats.files_parsed = history.analyser.parsed.load(Ordering::Relaxed);
     data.stats.files_from_cache = history.analyser.from_cache.load(Ordering::Relaxed);

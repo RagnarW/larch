@@ -13,13 +13,16 @@ const shotsDir = path.resolve(process.env.SHOTS_DIR ?? path.join(root, 'target/s
 
 // The shop stack: #101 at positions 1-2, #102 at 3-4, #103 at 5-6.
 // No `nolive`: the page must find out by itself that a stored timeline has no live API. pkgs: the package names that
-// the map shows (the short name, after the prefix org.example).
+// the map shows (the short name, after the prefix org.example). `flow`: the state opens the Flow tab; #103 touches
+// three steps of the place-order flow.
 const STATES = [
   { name: 'pr-101', hash: '#pr=101&noanim', label: /#101 Add an order cache/, pkgs: ['core'] },
   { name: 'commit-4', hash: '#pr=102&c=4&mode=commit&noanim', label: /^[0-9a-f]{10} /, pkgs: [] },
   { name: 'whole', hash: '#whole&noanim', label: /./, pkgs: ['app', 'core', 'core.events', 'store', 'store.codec'] },
   { name: 'whole-classes', hash: '#whole&lod=classes&noanim', label: /./,
     pkgs: ['app', 'core', 'core.events', 'store', 'store.codec'] },
+  { name: 'flow-place-order', hash: '#pr=103&view=flow&flow=place-order&noanim', label: /#103 Publish order events/,
+    pkgs: [], flow: true },
 ];
 
 let server: ChildProcess;
@@ -51,13 +54,19 @@ for (const s of STATES) {
     page.on('pageerror', e => errors.push(e.message));
     await page.setViewportSize({ width: 1600, height: 1000 });
     await page.goto(base + s.hash);
-    await expect(page.locator('#canvas').locator('.cls, .pkg, .module').first()).toBeVisible();
+    if (s.flow) {
+      await expect(page.locator('#flowview .flow-step').first()).toBeVisible();
+      await expect(page.locator('#flowview .branch-mark').first()).toBeVisible();
+    } else {
+      await expect(page.locator('#canvas').locator('.cls, .pkg, .module').first()).toBeVisible();
+      await expect(page.locator('#flowview')).toBeHidden();
+      await expect(page.locator('.flow-step, .branch-mark')).toHaveCount(0);
+    }
     await expect(page.locator('#prs .seg')).toHaveCount(3);
     await expect(page.locator('#prs .tick')).toHaveCount(6);
     await expect(page.locator('#summary .label')).toHaveText(s.label);
-    // No flows and no proposals in this timeline: their controls stay hidden.
-    await expect(page.locator('#view')).toBeHidden();
-    await expect(page.locator('#flowview')).toBeHidden();
+    // The timeline has a flow, so the Map | Flow control shows. It has no proposals: the Plan control stays hidden.
+    await expect(page.locator('#view')).toBeVisible();
     await expect(page.locator('#plan')).toBeHidden();
     await expect(page.locator('#pane2')).toBeHidden();
     // A stored timeline: no refresh controls, and no claim that the server cannot be reached.

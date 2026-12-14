@@ -1,10 +1,11 @@
 //! The repository as the timeline sees it: git, and the Java analyser with its cache.
 
 use crate::git::Git;
+use larch_core::flow::{self, Logged};
 use larch_core::timeline::History;
 use larch_core::{Analyser, Cache, Error, Snapshot};
 use larch_java::JavaAnalyser;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 pub struct GitHistory<'a> {
@@ -51,5 +52,19 @@ impl History for GitHistory<'_> {
 
     fn blobs(&mut self, commit: &str) -> Result<HashMap<String, String>, Error> {
         Ok(self.git.files(commit)?.into_iter().map(|f| (f.path, f.blob)).collect())
+    }
+
+    fn log(&mut self, files: &BTreeSet<String>, range: &[String]) -> Result<Vec<Logged>, Error> {
+        let files: Vec<&str> = files.iter().map(String::as_str).collect();
+        let range: Vec<&str> = range.iter().map(String::as_str).collect();
+        Ok(flow::parse_log(&self.git.log_files(&files, &range)?))
+    }
+
+    fn has_commit(&mut self, commit: &str) -> bool {
+        self.git.has_commit(commit)
+    }
+
+    fn commit_time(&mut self, commit: &str) -> Result<String, Error> {
+        self.git.commit_time(commit)
     }
 }

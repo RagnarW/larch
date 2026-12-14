@@ -2,6 +2,7 @@
 //! touched, related and context types. The format is in `docs/plan.md` ("The timeline format").
 
 use crate::changes::{Change, ChangeKind, diff};
+use crate::flow::{self, FlowFiles, Window};
 use crate::rank::Ranker;
 use crate::{Error, Snapshot, Type};
 use serde::{Deserialize, Serialize};
@@ -44,6 +45,11 @@ pub trait History {
     fn message(&mut self, commit: &str) -> Result<(String, String), Error>;
     /// The blob of each file of a commit, by path.
     fn blobs(&mut self, commit: &str) -> Result<HashMap<String, String>, Error>;
+    /// The commits that changed `files`, for the git log arguments `range`, newest first.
+    fn log(&mut self, files: &BTreeSet<String>, range: &[String]) -> Result<Vec<flow::Logged>, Error>;
+    fn has_commit(&mut self, commit: &str) -> bool;
+    /// The commit time of a commit, as an ISO time with its offset.
+    fn commit_time(&mut self, commit: &str) -> Result<String, Error>;
 }
 
 /// One pull request on the timeline. `base` is the merge base with the head of the pull request below: the start of
@@ -142,6 +148,8 @@ pub struct Data {
     /// The checkout compared with the stack. Only in live mode.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sync: Option<Sync>,
+    /// One entry for each flow file.
+    pub flows: Vec<flow::Entry>,
 }
 
 /// The checkout compared with the top pull request of the stack. `state`: `same`, `ahead`, `behind`, `diverged`,
@@ -352,9 +360,16 @@ pub struct Timeline {
     cached_local: Option<(String, Selection)>,
     local_warnings: Vec<String>,
     sync: Option<Sync>,
+    /// The flow files, read again by the caller before each [`Timeline::data`]. None: no flows section entries.
+    flows: Option<FlowFiles>,
 }
 
 impl Timeline {
+    /// The flow files for the next [`Timeline::data`].
+    pub fn set_flows(&mut self, flows: FlowFiles) {
+        self.flows = Some(flows);
+    }
+
     /// The positions of the pull requests in `segments`, from `bottom` (the parent of the first commit). With no
     /// segments (a branch with no pull request), the timeline has only position 0 at `bottom`, and the local part
     /// follows. `net_base`: where the net diff starts (the merge base); it differs from `bottom` when the branch merged
@@ -450,6 +465,7 @@ impl Timeline {
             cached_local: None,
             local_warnings: Vec::new(),
             sync: None,
+            flows: None,
         })
     }
 
@@ -611,6 +627,26 @@ impl Timeline {
         };
         let mut warnings = self.remote_warnings.clone();
         warnings.extend(self.local_warnings.iter().cloned());
+        let flows = match &self.flows {
+            None => Vec::new(),
+            Some(f) => {
+                let window = match &f.window {
+                    Some(w) => w.clone(),
+                    None => Window {
+                        since: flow::months_before(&history.commit_time(&self.first_base)?, flow::WINDOW_MONTHS)?,
+                        until: self.first_base.clone(),
+                    },
+                };
+                let types = &self.b.types;
+                let touched: BTreeMap<String, HashSet<String>> = selections
+                    .iter()
+                    .map(|(id, s)| (id.clone(), s.touched.iter().map(|&t| types[t].fqn.clone()).collect()))
+                    .collect();
+                let kept = self.b.kept.clone();
+                let b = &mut self.b;
+                flow::section(history, &f.files, &window, &kept, &touched, &mut |t| b.type_id(t), &mut warnings)?
+            }
+        };
         Ok(Data {
             format_version: FORMAT_VERSION,
             key,
@@ -625,6 +661,7 @@ impl Timeline {
             selections,
             stats,
             sync: self.sync.clone(),
+            flows,
         })
     }
 }

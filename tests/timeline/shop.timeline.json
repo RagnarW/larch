@@ -2014,5 +2014,545 @@
     "filesParsed": 0,
     "filesFromCache": 51,
     "indexMillis": 5652
-  }
+  },
+  "flows": [
+    {
+      "flow": {
+        "id": "place-order",
+        "title": "Place an order",
+        "checkedAt": "f7458d497335e3bc289c2ce7969176c7fabb7501",
+        "paths": [
+          {
+            "id": "file",
+            "label": "File store",
+            "default": true
+          },
+          {
+            "id": "memory",
+            "label": "Memory store",
+            "default": false
+          }
+        ],
+        "lanes": [
+          {
+            "id": "app",
+            "name": "App",
+            "kind": "layer"
+          },
+          {
+            "id": "core",
+            "name": "Core",
+            "kind": "layer"
+          },
+          {
+            "id": "store",
+            "name": "Store",
+            "kind": "layer"
+          }
+        ],
+        "steps": [
+          {
+            "id": "route",
+            "number": 1,
+            "title": "Route the request",
+            "lane": "app",
+            "kind": "step",
+            "description": "The routes give the request to the order handler.",
+            "anchors": [
+              {
+                "fqn": "org.example.app.Routes",
+                "role": "primary"
+              }
+            ]
+          },
+          {
+            "id": "handle",
+            "number": 2,
+            "title": "Handle the order",
+            "lane": "app",
+            "kind": "step",
+            "description": "The handler finds the customer and asks the order service to place the order.",
+            "anchors": [
+              {
+                "fqn": "org.example.app.OrderHandler",
+                "role": "primary"
+              },
+              {
+                "fqn": "org.example.core.Customer",
+                "role": "secondary"
+              }
+            ]
+          },
+          {
+            "id": "price",
+            "number": 3,
+            "title": "Price the items",
+            "lane": "core",
+            "kind": "step",
+            "description": "Pricing applies each price rule to each item.",
+            "anchors": [
+              {
+                "fqn": "org.example.core.Pricing",
+                "role": "primary"
+              },
+              {
+                "fqn": "org.example.core.Discount",
+                "role": "secondary"
+              }
+            ]
+          },
+          {
+            "id": "in-stock",
+            "number": 4,
+            "title": "In stock?",
+            "lane": "core",
+            "kind": "decision",
+            "when": "per-run",
+            "description": "The inventory reserves each item. An item that is not in stock stops the order.",
+            "anchors": [
+              {
+                "fqn": "org.example.core.Inventory",
+                "role": "primary"
+              }
+            ]
+          },
+          {
+            "id": "place",
+            "number": 5,
+            "title": "Place the order",
+            "lane": "core",
+            "kind": "step",
+            "description": "The order service makes the order and gives it to the repository.",
+            "anchors": [
+              {
+                "fqn": "org.example.core.OrderService",
+                "role": "primary"
+              }
+            ]
+          },
+          {
+            "id": "save",
+            "number": 6,
+            "title": "Save the order",
+            "lane": "core",
+            "kind": "step",
+            "description": "The repository encodes the order as a record.",
+            "anchors": [
+              {
+                "fqn": "org.example.core.OrderRepository",
+                "role": "primary"
+              },
+              {
+                "fqn": "org.example.store.Record",
+                "role": "secondary"
+              }
+            ]
+          },
+          {
+            "id": "write",
+            "number": 7,
+            "title": "Write the record",
+            "lane": "store",
+            "kind": "step",
+            "description": "The file store writes the record and its checksum.",
+            "anchors": [
+              {
+                "fqn": "org.example.store.FileStore",
+                "role": "primary"
+              },
+              {
+                "fqn": "org.example.store.Store",
+                "role": "secondary"
+              }
+            ],
+            "variants": {
+              "memory": {
+                "description": "The memory store keeps the record. There is no checksum.",
+                "anchors": [
+                  {
+                    "fqn": "org.example.store.MemoryStore",
+                    "role": "primary"
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "handoffs": [
+          {
+            "from": "route",
+            "to": "handle",
+            "kind": "direct",
+            "carries": "the request"
+          },
+          {
+            "from": "handle",
+            "to": "price",
+            "kind": "direct",
+            "carries": "the items"
+          },
+          {
+            "from": "price",
+            "to": "in-stock",
+            "kind": "direct",
+            "carries": "the total"
+          },
+          {
+            "from": "in-stock",
+            "to": "place",
+            "kind": "direct",
+            "carries": "the reserved items"
+          },
+          {
+            "from": "place",
+            "to": "save",
+            "kind": "direct",
+            "carries": "the order"
+          },
+          {
+            "from": "save",
+            "to": "write",
+            "kind": "direct",
+            "carries": "a record"
+          }
+        ]
+      },
+      "steps": [
+        {
+          "id": "route",
+          "anchors": [
+            {
+              "pos": 0,
+              "anchors": {
+                "org.example.app.Routes": 13
+              }
+            },
+            {
+              "pos": 2,
+              "anchors": {
+                "org.example.app.Routes": 13
+              }
+            },
+            {
+              "pos": 4,
+              "anchors": {
+                "org.example.app.Routes": 13
+              }
+            },
+            {
+              "pos": 6,
+              "anchors": {
+                "org.example.app.Routes": 13
+              }
+            }
+          ],
+          "history": [
+            {
+              "sha": "42866c9988",
+              "date": "2026-01-01",
+              "subject": "Base code",
+              "new": true
+            }
+          ],
+          "drift": 0
+        },
+        {
+          "id": "handle",
+          "anchors": [
+            {
+              "pos": 0,
+              "anchors": {
+                "org.example.app.OrderHandler": 8,
+                "org.example.core.Customer": 5
+              }
+            },
+            {
+              "pos": 2,
+              "anchors": {
+                "org.example.app.OrderHandler": 8,
+                "org.example.core.Customer": 5
+              }
+            },
+            {
+              "pos": 4,
+              "anchors": {
+                "org.example.app.OrderHandler": 8,
+                "org.example.core.Customer": 5
+              }
+            },
+            {
+              "pos": 6,
+              "anchors": {
+                "org.example.app.OrderHandler": 8,
+                "org.example.core.Customer": 5
+              }
+            }
+          ],
+          "history": [
+            {
+              "sha": "42866c9988",
+              "date": "2026-01-01",
+              "subject": "Base code",
+              "new": true
+            }
+          ],
+          "drift": 0
+        },
+        {
+          "id": "price",
+          "anchors": [
+            {
+              "pos": 0,
+              "anchors": {
+                "org.example.core.Pricing": 4,
+                "org.example.core.Discount": 10
+              }
+            },
+            {
+              "pos": 2,
+              "anchors": {
+                "org.example.core.Pricing": 4,
+                "org.example.core.Discount": 10
+              }
+            },
+            {
+              "pos": 4,
+              "anchors": {
+                "org.example.core.Pricing": 4,
+                "org.example.core.Discount": 10
+              }
+            },
+            {
+              "pos": 6,
+              "anchors": {
+                "org.example.core.Pricing": 4,
+                "org.example.core.Discount": 10
+              }
+            }
+          ],
+          "history": [
+            {
+              "sha": "42866c9988",
+              "date": "2026-01-01",
+              "subject": "Base code",
+              "new": true
+            }
+          ],
+          "drift": 0
+        },
+        {
+          "id": "in-stock",
+          "anchors": [
+            {
+              "pos": 0,
+              "anchors": {
+                "org.example.core.Inventory": 6
+              }
+            },
+            {
+              "pos": 2,
+              "anchors": {
+                "org.example.core.Inventory": 6
+              }
+            },
+            {
+              "pos": 4,
+              "anchors": {
+                "org.example.core.Inventory": 6
+              }
+            },
+            {
+              "pos": 6,
+              "anchors": {
+                "org.example.core.Inventory": 6
+              }
+            }
+          ],
+          "history": [
+            {
+              "sha": "42866c9988",
+              "date": "2026-01-01",
+              "subject": "Base code",
+              "new": true
+            }
+          ],
+          "drift": 0
+        },
+        {
+          "id": "place",
+          "anchors": [
+            {
+              "pos": 0,
+              "anchors": {
+                "org.example.core.OrderService": 18
+              }
+            },
+            {
+              "pos": 2,
+              "anchors": {
+                "org.example.core.OrderService": 18
+              }
+            },
+            {
+              "pos": 4,
+              "anchors": {
+                "org.example.core.OrderService": 18
+              }
+            },
+            {
+              "pos": 6,
+              "anchors": {
+                "org.example.core.OrderService": 18
+              }
+            }
+          ],
+          "history": [
+            {
+              "sha": "f7458d4973",
+              "date": "2026-01-01",
+              "subject": "Price orders before they are placed",
+              "new": false
+            },
+            {
+              "sha": "42866c9988",
+              "date": "2026-01-01",
+              "subject": "Base code",
+              "new": true
+            }
+          ],
+          "drift": 0
+        },
+        {
+          "id": "save",
+          "anchors": [
+            {
+              "pos": 0,
+              "anchors": {
+                "org.example.core.OrderRepository": 9,
+                "org.example.store.Record": 21
+              }
+            },
+            {
+              "pos": 2,
+              "anchors": {
+                "org.example.core.OrderRepository": 9,
+                "org.example.store.Record": 21
+              }
+            },
+            {
+              "pos": 4,
+              "anchors": {
+                "org.example.core.OrderRepository": 9,
+                "org.example.store.Record": 21
+              }
+            },
+            {
+              "pos": 6,
+              "anchors": {
+                "org.example.core.OrderRepository": 9,
+                "org.example.store.Record": 21
+              }
+            }
+          ],
+          "history": [
+            {
+              "sha": "42866c9988",
+              "date": "2026-01-01",
+              "subject": "Base code",
+              "new": true
+            }
+          ],
+          "drift": 0
+        },
+        {
+          "id": "write",
+          "anchors": [
+            {
+              "pos": 0,
+              "anchors": {
+                "org.example.store.FileStore": 24,
+                "org.example.store.Store": 23,
+                "org.example.store.MemoryStore": 26
+              }
+            },
+            {
+              "pos": 2,
+              "anchors": {
+                "org.example.store.FileStore": 24,
+                "org.example.store.Store": 23,
+                "org.example.store.MemoryStore": 26
+              }
+            },
+            {
+              "pos": 4,
+              "anchors": {
+                "org.example.store.FileStore": 24,
+                "org.example.store.Store": 23,
+                "org.example.store.MemoryStore": 26
+              }
+            },
+            {
+              "pos": 6,
+              "anchors": {
+                "org.example.store.FileStore": 24,
+                "org.example.store.Store": 23,
+                "org.example.store.MemoryStore": 26
+              }
+            }
+          ],
+          "history": [
+            {
+              "sha": "6f19af9015",
+              "date": "2026-01-01",
+              "subject": "Check the checksum when a record is written",
+              "new": false
+            },
+            {
+              "sha": "42866c9988",
+              "date": "2026-01-01",
+              "subject": "Base code",
+              "new": true
+            }
+          ],
+          "drift": 1
+        }
+      ],
+      "touched": {
+        "pr:101": [
+          "place"
+        ],
+        "pr:102": [
+          "save",
+          "write"
+        ],
+        "pr:103": [
+          "handle",
+          "in-stock",
+          "place"
+        ],
+        "whole": [
+          "handle",
+          "in-stock",
+          "place",
+          "save",
+          "write"
+        ],
+        "c:1": [
+          "place"
+        ],
+        "c:4": [
+          "save",
+          "write"
+        ],
+        "c:5": [
+          "handle",
+          "place"
+        ],
+        "c:6": [
+          "handle",
+          "in-stock"
+        ]
+      }
+    }
+  ]
 }
