@@ -6,7 +6,7 @@ Larch shows the changes of a branch or a stack of pull requests as an architectu
 
 1. **`larch facts`**: the types and the class-to-class edges of one commit of a Java repository. Done.
 2. **`larch changes`**, then **`larch index`**: the change events between two commits, then the timeline of a stack
-   of pull requests (positions, change events, edge intervals, selections). Done, without proposals.
+   of pull requests (positions, change events, edge intervals, selections). Done.
 3. **`larch serve`** with a static timeline, and the UI. Done.
 4. Live mode, flows, proposals, the plugin, in parts:
    - 4a. **`larch index --pr`**: the stack of a pull request from GitHub, through `gh`. Done.
@@ -14,7 +14,8 @@ Larch shows the changes of a branch or a stack of pull requests as an architectu
      API, and a server file for each working tree. Done.
    - 4c. **Flows**: hand-written descriptions of how something works, step by step, with the classes of each step.
      `larch flow check`, and the `flows` section of the timeline. Done.
-   - 4d. Proposals: a planned architecture change, kept in versions, and compared with the code.
+   - 4d. **Proposals**: a planned architecture change, kept in versions, and compared with the code. The
+     `proposal` commands, the `proposal` and `proposals` sections, and plan views. Done.
    - 4e. The launcher and the plugin for coding agents.
 5. The incremental model: a graph that updates in place, and delta events to the UI.
 
@@ -233,7 +234,7 @@ The fixture file holds the stack: `repo` (`owner/name`), `baseOid`, and `prs`, b
 - A type whose file moves to another module, or between main and test code, with the same content has no change
   event, so its type entry can keep the old module or test flag. This is a known gap of the rules.
 - `stats`: the types and edges at the top position, the files parsed and read from the cache, and the time.
-- `flows`: step 4c. `sync`: step 4b. Not yet: `proposal` and `proposals`.
+- `flows`: step 4c. `sync`: step 4b. `proposal` and `proposals`: step 4d.
 
 ### Context and related types
 
@@ -533,3 +534,51 @@ The format, the check and the `flows` section are in [flows.md](flows.md).
   it), a path outside ASCII has its history, and a `checkedAt` that is not a commit gives no drift.
 - `crates/larch/tests/live.rs`: a flow in the working tree is on the live timeline, with its history, drift, anchors
   and touched steps; a file that is not a flow gives a warning; an edit of the flow shows at the next update.
+
+## Step 4d: proposals
+
+```
+larch proposal save --file F --note N --name NAME     (also: agree [vN], restore vN, note, realized, check, guide)
+larch index ... [--proposals DIR]
+larch serve ... [--proposals DIR]
+```
+
+The format, the compare and the commands are in [proposals.md](proposals.md); the guide for an agent is in
+[proposal-guide.md](proposal-guide.md). `larch proposal guide` prints both.
+
+- Proposals are in `<working tree>/.larch/proposals/<name>/`. `--repo` of a `proposal` command is the working tree
+  of the folder it names. A proposal folder that the user names (`--proposals DIR`) also binds a proposal to the head
+  branch of the top pull request.
+- The core (`larch-core/src/proposal.rs`) reads the format, checks a version, binds a proposal, makes the list,
+  applies the items of a version to a graph, and compares the items with a change. `crates/larch/src/proposals.rs`
+  reads and writes the files and runs the commands.
+- **The bound proposal** gives the `proposal` section with its compare: `whole`, and with a split `pr:N` for each pull
+  request, with the items of slices 1 to n from the whole start to the head of that pull request. The branch
+  timeline has no plan positions.
+- **A plan view** (`GET /api/proposal?name=NAME`) is a timeline of its own: position 0 at the base of the version
+  that counts, then one position of kind `proposal` for each version (`proposal/<name>/v<NNN>`, "Plan vN"), each the
+  base graph with the items of that version. The steps between versions are change events; `v:N` selects the whole
+  plan of a version. The section has no compare, and `bound` is false. The last 4 base graphs are kept, also the
+  base of the branch, because building one on a large tree takes seconds.
+- The ETag of a plan view is a hash over the names and bytes of the proposal files (FNV-1a, 64 bits). With the same
+  `If-None-Match` the answer is 304, with no build. A name that is not a proposal folder (also `..` or empty) is 404.
+- At each tick the server compares the names, sizes and change times of the proposal files with those of the last
+  update. When they differ, it makes the data again and publishes it, so an open plan view asks for its plan again.
+- A planned type (`add`) has no members, in the source root of the type whose package is nearest (main code before
+  test code). A moved type keeps its members and gets the path of its new FQN in the same source root.
+- `proposal check` compares with the working tree through a copy of the index (in `<git-dir>/larch/`), so the index
+  of the user does not change. The other files that changed leave out `.larch`.
+
+### Tests
+
+- Unit tests: each problem of a version, the items applied in order (with misfits), the three groups and the links,
+  `realized-as` notes, the order of the list, the query of a URL.
+- `crates/larch/tests/proposal.rs`: each command with its output and exit code, bad files (nothing is written), a
+  missing `--name` (exit 2), `guide`, and `check` on a working tree with a realized item, a change that follows from
+  the plan, one that does not, a body change and a file that is not Java. A second test indexes a stack of two pull
+  requests with a split: the first pull request is compared with the first slice only.
+- `crates/larch/tests/live.rs`: the list (bound, branch exists), the compare of the bound proposal, a plan view (its
+  positions, the summary, the planned removal, `bound` false), the ETag and 304, 404 for bad names, 405 for POST, a
+  new version that changes the ETag, and a new version of the bound proposal that shows by itself.
+- The `shop` golden of step 2b now has its proposal (`tests/timeline/shop.proposals/`), with two versions, a note, and
+  a compare with links. The compare maps the types, links and edges to names.

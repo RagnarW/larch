@@ -7,6 +7,7 @@ mod history;
 mod index;
 mod live;
 mod live_server;
+mod proposals;
 mod serve;
 mod server_file;
 #[cfg(test)]
@@ -70,6 +71,10 @@ enum Command {
         /// The flow files. Default: `.larch/flows` in the repository.
         #[arg(long)]
         flows: Option<PathBuf>,
+        /// The proposals. Default: `.larch/proposals` in the repository. A proposal in a folder that you name also
+        /// binds to the head branch of the top pull request.
+        #[arg(long)]
+        proposals: Option<PathBuf>,
     },
     /// Serve the live timeline of a working tree, or a timeline file, and the UI on 127.0.0.1, and open the page.
     ///
@@ -79,8 +84,12 @@ enum Command {
     /// second `serve` opens the page of the first.
     Serve {
         /// A timeline file that `larch index` wrote, served as it is: no git, no live updates.
-        #[arg(long, conflicts_with_all = ["repo", "pr", "base", "no_local"])]
+        #[arg(long, conflicts_with_all = ["repo", "pr", "base", "no_local", "proposals"])]
         timeline: Option<PathBuf>,
+        /// The proposals. Default: `.larch/proposals` in the working tree. A proposal in a folder that you name also
+        /// binds to the head branch of the top pull request.
+        #[arg(long)]
+        proposals: Option<PathBuf>,
         /// The working tree. Default: the one that holds the current folder.
         #[arg(long)]
         repo: Option<PathBuf>,
@@ -118,6 +127,35 @@ enum Command {
         #[command(subcommand)]
         command: FlowCommand,
     },
+    /// Plan an architecture change as a proposal, and compare it with the code. COMMAND: save, agree [vN],
+    /// restore vN, note TEXT, realized, check, or guide (prints the guide for an agent and the format).
+    Proposal {
+        /// save, agree, restore, note, realized, check or guide.
+        command: String,
+        /// The version for agree and restore, the text for note.
+        rest: Vec<String>,
+        /// The name of the proposal: its folder in `.larch/proposals`.
+        #[arg(long)]
+        name: Option<String>,
+        /// The working tree. Default: the one that holds the current folder.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        /// save: the version file.
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// save and restore: the note of the new version.
+        #[arg(long)]
+        note: Option<String>,
+        /// note and realized: the id of the item.
+        #[arg(long)]
+        item: Option<String>,
+        /// realized: the FQN that the item was built as.
+        #[arg(long = "as")]
+        fqn: Option<String>,
+        /// check: compare with this commit, not with the working tree.
+        #[arg(long)]
+        at: Option<String>,
+    },
     /// Ask the live server of the working tree to keep a snapshot of the working tree now. For a hook at the end of an
     /// agent's turn: exits 0 also when no server runs.
     Snapshot {
@@ -148,14 +186,16 @@ fn main() -> ExitCode {
     let result = match Cli::parse().command {
         Command::Facts { repo, at } => facts(&repo, &at),
         Command::Changes { repo, from, to } => changes(&repo, &from, &to),
-        Command::Index { repo, pr, fixture, out, flows } => {
+        Command::Index { repo, pr, fixture, out, flows, proposals } => {
             let source = match (pr, &fixture) {
                 (Some(n), _) => index::Source::Pr(n),
                 (None, Some(file)) => index::Source::Fixture(file),
                 (None, None) => unreachable!("clap requires --pr or --fixture"),
             };
             let flows = flows.unwrap_or_else(|| flows::dir_of(&repo));
-            with_cache(|cache| index::index(&repo, source, &out, &flows, cache)).map(|()| ExitCode::SUCCESS)
+            let top_pr = proposals.is_some();
+            let proposals = (proposals.unwrap_or_else(|| proposals::dir_of(&repo)), top_pr);
+            with_cache(|cache| index::index(&repo, source, &out, &flows, &proposals, cache)).map(|()| ExitCode::SUCCESS)
         }
         Command::Serve { timeline: Some(timeline), port, no_open, .. } => {
             serve::run(&timeline, port, !no_open).map(|()| ExitCode::SUCCESS)
@@ -172,9 +212,10 @@ fn main() -> ExitCode {
             tick_ms,
             no_local,
             no_open,
+            proposals,
         } => {
             let quiet = quiet_ms.map_or(Duration::from_secs(quiet), Duration::from_millis);
-            let options = live::Options { pr, base, local: !no_local, quiet };
+            let options = live::Options { pr, base, local: !no_local, quiet, proposals };
             let settings = live_server::Settings {
                 port,
                 open: !no_open,
@@ -187,6 +228,21 @@ fn main() -> ExitCode {
         }
         Command::Flow { command: FlowCommand::Check { repo, file, at } } => {
             with_cache(|cache| flows::check(&repo, &file, &at, cache))
+        }
+        Command::Proposal { command, rest, name, repo, file, note, item, fqn, at } => {
+            if command == "guide" {
+                print!("{}", proposals::guide());
+                return ExitCode::SUCCESS;
+            }
+            let Some(name) = name else {
+                use clap::CommandFactory;
+                Cli::command()
+                    .error(clap::error::ErrorKind::MissingRequiredArgument, "proposal needs --name NAME")
+                    .exit()
+            };
+            let args = proposals::Args { file, note, item, fqn, at };
+            working_tree(repo)
+                .and_then(|top| with_cache(|cache| Ok(proposals::run(&top, &name, &command, &rest, &args, cache))))
         }
         Command::Snapshot { repo } => working_tree(repo).and_then(|top| snapshot_now(&top)),
     };

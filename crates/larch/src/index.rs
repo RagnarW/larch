@@ -7,7 +7,7 @@ use larch_core::flow::Window;
 use larch_core::timeline::{self, Pr, Timeline};
 use larch_core::{Cache, Error};
 use serde::Deserialize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
@@ -58,8 +58,16 @@ pub fn fetch_missing(git: &Git, prs: &[Pr]) -> Result<(), Error> {
     if fetch.is_empty() { Ok(()) } else { git.fetch(&fetch) }
 }
 
-/// Builds the timeline of a stack, with the flows in `flows`, and writes it to `out` as JSON.
-pub fn index(repo: &Path, source: Source, out: &Path, flows: &Path, cache: &dyn Cache) -> Result<(), Error> {
+/// Builds the timeline of a stack, with the flows in `flows` and the proposals in `proposals` (the folder, and whether
+/// a proposal binds to the head branch of the top pull request too), and writes it to `out` as JSON.
+pub fn index(
+    repo: &Path,
+    source: Source,
+    out: &Path,
+    flows: &Path,
+    proposals: &(PathBuf, bool),
+    cache: &dyn Cache,
+) -> Result<(), Error> {
     let started = Instant::now();
     let git = Git::new(repo);
     let mut warnings = Vec::new();
@@ -79,6 +87,7 @@ pub fn index(repo: &Path, source: Source, out: &Path, flows: &Path, cache: &dyn 
     let (bottom, net_base) = (segments[0].chain_base.clone(), segments[0].base.clone());
     let mut timeline = Timeline::remote(&mut history, &fixture.repo, &segments, &bottom, &net_base, warnings)?;
     timeline.set_flows(crate::flows::files(flows, fixture.history));
+    timeline.set_proposals(crate::proposals::read(&proposals.0, &history.git, proposals.1));
     let mut data = timeline.data(&mut history, crate::clock::now())?;
     data.stats.index_millis = started.elapsed().as_millis() as u64;
     data.stats.files_parsed = history.analyser.parsed.load(Ordering::Relaxed);

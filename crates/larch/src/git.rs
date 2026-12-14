@@ -155,6 +155,40 @@ impl Git {
         self.run(&args)
     }
 
+    /// The files that differ between two commits or trees, without those in the folder `except`.
+    pub fn changed_files(&self, from: &str, to: &str, except: &str) -> Result<Vec<String>, Error> {
+        let exclude = format!(":!{except}");
+        Ok(self.run(&["diff", "--name-only", from, to, "--", ".", &exclude])?.lines().map(String::from).collect())
+    }
+
+    /// True for a local branch, or a branch of `origin`.
+    pub fn branch_exists(&self, name: &str) -> bool {
+        ["refs/heads/", "refs/remotes/origin/"].iter().any(|prefix| {
+            self.command()
+                .args(["show-ref", "--verify", "--quiet", &format!("{prefix}{name}")])
+                .status()
+                .is_ok_and(|s| s.success())
+        })
+    }
+
+    /// The tree of the working tree now, with the changes that are not committed and the new files. It is written
+    /// through a copy of the index, so the index of the user does not change.
+    pub fn work_tree_tree(&self) -> Result<String, Error> {
+        let dir = self.git_dir()?.join("larch");
+        std::fs::create_dir_all(&dir)?;
+        let index = dir.join(format!("check-index-{}", std::process::id()));
+        let user_index = self.git_path("index")?;
+        if user_index.is_file() {
+            std::fs::copy(&user_index, &index)?;
+        }
+        let tree = self
+            .run_with_index(&index, &["add", "-A"])
+            .and_then(|_| self.run_with_index(&index, &["write-tree"]))
+            .map(|t| t.trim().to_string());
+        let _ = std::fs::remove_file(&index);
+        tree
+    }
+
     /// The commit time of a commit, as an ISO time with its offset.
     pub fn commit_time(&self, commit: &str) -> Result<String, Error> {
         Ok(self.run(&["log", "-1", "--format=%cI", commit, "--"])?.trim().to_string())

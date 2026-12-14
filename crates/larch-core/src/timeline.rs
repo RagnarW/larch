@@ -3,6 +3,7 @@
 
 use crate::changes::{Change, ChangeKind, diff};
 use crate::flow::{self, FlowFiles, Window};
+use crate::proposal::{self, Loaded};
 use crate::rank::Ranker;
 use crate::{Error, Snapshot, Type};
 use serde::{Deserialize, Serialize};
@@ -150,6 +151,22 @@ pub struct Data {
     pub sync: Option<Sync>,
     /// One entry for each flow file.
     pub flows: Vec<flow::Entry>,
+    /// The bound proposal and its compare with the code, or the proposal of a plan view.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proposal: Option<proposal::Section>,
+    /// All proposals, for the list on the page. None when there are none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proposals: Option<Vec<proposal::Summary>>,
+}
+
+/// The proposals for [`Timeline::data`], as the caller read them. `checked_out`: the branch that a proposal binds to
+/// when the timeline has no sync state. `top_pr`: a proposal also binds to the head branch of the top pull request.
+pub struct Proposals {
+    pub all: Vec<Loaded>,
+    /// One for each proposal that cannot be read.
+    pub warnings: Vec<String>,
+    pub checked_out: Option<String>,
+    pub top_pr: bool,
 }
 
 /// The checkout compared with the top pull request of the stack. `state`: `same`, `ahead`, `behind`, `diverged`,
@@ -362,12 +379,69 @@ pub struct Timeline {
     sync: Option<Sync>,
     /// The flow files, read again by the caller before each [`Timeline::data`]. None: no flows section entries.
     flows: Option<FlowFiles>,
+    /// The proposals, read again by the caller before each [`Timeline::data`].
+    proposals: Option<Proposals>,
+    /// The proposal of a plan view: [`Timeline::data`] appends one position for each of its versions.
+    pinned: Option<Loaded>,
 }
 
 impl Timeline {
     /// The flow files for the next [`Timeline::data`].
     pub fn set_flows(&mut self, flows: FlowFiles) {
         self.flows = Some(flows);
+    }
+
+    /// The graph of position 0, for a plan view on the same base.
+    pub fn base_graph(&self) -> Rc<Snapshot> {
+        self.b.kept[&0].clone()
+    }
+
+    /// The proposals for the next [`Timeline::data`].
+    pub fn set_proposals(&mut self, proposals: Proposals) {
+        self.proposals = Some(proposals);
+    }
+
+    /// A plan view: position 0 at `base` (the base of the version that counts), then one position for each version of
+    /// the proposal, each drawn on that base. It has a `proposal` section with no compare, and no flows and no list.
+    /// `base_graph`: the graph of `base` when the caller has it (building it on a large tree takes seconds). Gives the
+    /// timeline and the graph of `base`.
+    pub fn plan(
+        history: &mut dyn History,
+        repo: &str,
+        p: Loaded,
+        base: &str,
+        base_graph: Option<Rc<Snapshot>>,
+        generated_at: String,
+    ) -> Result<(Data, Rc<Snapshot>), Error> {
+        let mut b = Builder::default();
+        let pos = b.position(history, 0, base, None, false, "base")?;
+        let graph = match base_graph {
+            Some(g) => g,
+            None => history.snapshot(base)?,
+        };
+        b.kept.insert(0, graph.clone());
+        b.push(pos, graph.clone(), None);
+        let mut t = Timeline {
+            b,
+            repo: repo.to_string(),
+            remote_prs: Vec::new(),
+            remote_numbers: Vec::new(),
+            pr_selections: Vec::new(),
+            remote_warnings: Vec::new(),
+            first_base: base.to_string(),
+            remote_end: 0,
+            local_info: None,
+            worktree_info: None,
+            local_base: String::new(),
+            commit_end: 0,
+            cached_local: None,
+            local_warnings: Vec::new(),
+            sync: None,
+            flows: None,
+            proposals: None,
+            pinned: Some(p),
+        };
+        Ok((t.data(history, generated_at)?, graph))
     }
 
     /// The positions of the pull requests in `segments`, from `bottom` (the parent of the first commit). With no
@@ -466,6 +540,8 @@ impl Timeline {
             local_warnings: Vec::new(),
             sync: None,
             flows: None,
+            proposals: None,
+            pinned: None,
         })
     }
 
@@ -606,6 +682,33 @@ impl Timeline {
         let label = if self.remote_prs.is_empty() { "Whole branch" } else { "Whole stack" };
         let whole = self.b.selection("whole", label, (0, top), &whole_start, &last, &whole_changes);
         selections.insert(whole.id.clone(), whole);
+        let mut warnings = self.remote_warnings.clone();
+        warnings.extend(self.local_warnings.iter().cloned());
+
+        // The proposal: a plan view gets the positions of its versions; else the bound proposal gives the compare.
+        let (mut section, mut list) = (None, None);
+        if let Some(p) = self.pinned.clone() {
+            section = Some(p.section(BTreeMap::new(), false));
+            self.append_plan(&p, &mut selections);
+        } else if let Some(input) = self.proposals.take() {
+            warnings.extend(input.warnings.iter().cloned());
+            let mut branches = BTreeSet::new();
+            if let Some(b) = self.sync.as_ref().map_or(input.checked_out.clone(), |s| s.branch.clone()) {
+                branches.insert(b);
+            }
+            if input.top_pr
+                && let Some(top) = self.remote_prs.last()
+            {
+                branches.insert(top.head_ref_name.clone());
+            }
+            let bound = proposal::bind(&input.all, &branches);
+            list = proposal::list(&input.all, bound);
+            if let Some(i) = bound {
+                let compare = self.compare(history, &input.all[i], &whole_base, &whole_start, &whole_changes)?;
+                section = Some(input.all[i].section(compare, true));
+            }
+            self.proposals = Some(input);
+        }
         for s in &self.b.commit_selections {
             selections.insert(s.id.clone(), s.clone());
         }
@@ -625,8 +728,6 @@ impl Timeline {
             prs: self.remote_numbers.clone(),
             head_oids: self.remote_prs.iter().map(|p| p.head_oid.clone()).collect(),
         };
-        let mut warnings = self.remote_warnings.clone();
-        warnings.extend(self.local_warnings.iter().cloned());
         let flows = match &self.flows {
             // No flow files: no window either, so no call to git.
             Some(f) if !f.files.is_empty() => {
@@ -648,7 +749,7 @@ impl Timeline {
             }
             _ => Vec::new(),
         };
-        Ok(Data {
+        let data = Data {
             format_version: FORMAT_VERSION,
             key,
             generated_at,
@@ -663,7 +764,121 @@ impl Timeline {
             stats,
             sync: self.sync.clone(),
             flows,
-        })
+            proposal: section,
+            proposals: list,
+        };
+        // The positions of a plan view are built again at each call.
+        self.b.truncate(history, top + 1)?;
+        Ok(data)
+    }
+
+    /// The compare of proposal `p` with the code: `whole` compares all items with the whole range. With a split,
+    /// slice n matches the n-th pull request, and `pr:N` compares the items of slices 1..n with the range from the
+    /// whole start to the head of that pull request.
+    fn compare(
+        &mut self,
+        history: &mut dyn History,
+        p: &Loaded,
+        whole_base: &str,
+        whole_start: &Rc<Snapshot>,
+        whole_changes: &[Change],
+    ) -> Result<BTreeMap<String, proposal::Compare>, Error> {
+        let last = self.b.last.clone().expect("the timeline has a position");
+        let mut out = BTreeMap::new();
+        let whole = proposal::compare(p.items(), whole_start, &last, whole_changes);
+        out.insert("whole".to_string(), self.compare_ids(&whole, whole_start, &last));
+        let slices = p.version.split.as_ref().map_or(0, |s| s.len().min(self.remote_prs.len()));
+        for n in 1..=slices {
+            let (number, last_pos) = (self.remote_prs[n - 1].number, self.remote_prs[n - 1].last_pos);
+            let end = self.b.kept[&last_pos].clone();
+            let changes = diff(whole_start, &end, &history.renames(whole_base, &self.b.positions[last_pos].sha)?);
+            let groups = proposal::compare(&p.items_of_slices(n), whole_start, &end, &changes);
+            out.insert(format!("pr:{number}"), self.compare_ids(&groups, whole_start, &end));
+        }
+        Ok(out)
+    }
+
+    /// The groups with type ids.
+    fn compare_ids(&mut self, g: &proposal::Groups, start: &Snapshot, end: &Snapshot) -> proposal::Compare {
+        let b = &mut self.b;
+        let mut id = |fqn: &str| b.type_id(either(end, start, fqn));
+        let links = |types: &[String], id: &mut dyn FnMut(&str) -> usize| -> Vec<Option<proposal::Link>> {
+            types
+                .iter()
+                .map(|t| {
+                    g.type_links.get(t).map(|l| proposal::Link {
+                        item: l.item.clone(),
+                        ty: id(&l.ty),
+                        out: l.out,
+                        past: l.past,
+                    })
+                })
+                .collect()
+        };
+        let types = g.types.iter().map(|t| id(t)).collect();
+        let type_links = links(&g.types, &mut id);
+        let changed = g.changed.iter().map(|t| id(t)).collect();
+        let changed_links = links(&g.changed, &mut id);
+        let edges = g
+            .edges
+            .iter()
+            .map(|e| proposal::EdgeRef {
+                source: id(&e.from),
+                target: id(&e.to),
+                kind: e.kind.clone(),
+                op: e.op.clone(),
+                item: g.edge_items.get(e).cloned(),
+            })
+            .collect();
+        proposal::Compare {
+            as_planned: g.as_planned.clone(),
+            not_done: g.not_done.clone(),
+            not_planned: proposal::NotPlanned { types, links: type_links, edges, changed, changed_links },
+        }
+    }
+
+    /// Appends one position for each version of the plan, in order: the last graph with the items of that version
+    /// applied. All versions use the one base, so a step shows only what the plan changed from the version before. The
+    /// selection `v:N` goes from the base to version N: its whole plan.
+    fn append_plan(&mut self, p: &Loaded, selections: &mut BTreeMap<String, Selection>) {
+        let base = self.b.last.clone().expect("the timeline has a position");
+        let base_pos = self.b.positions.len() - 1;
+        let summary = p.version.summary.clone().unwrap_or_default();
+        let mut before: BTreeMap<String, String> = BTreeMap::new();
+        for v in &p.versions {
+            let mut renames = BTreeMap::new();
+            let g = Rc::new(proposal::apply(&base, &v.items, &mut renames, &mut Vec::new()));
+            // The moves from the version before to this one, by path: a new move, another target, or a move undone.
+            let mut step = BTreeMap::new();
+            for path in before.keys().chain(renames.keys()) {
+                let from = before.get(path).unwrap_or(path);
+                let to = renames.get(path).unwrap_or(path);
+                if from != to {
+                    step.insert(from.clone(), to.clone());
+                }
+            }
+            let label = format!("Plan v{}", v.number);
+            let pos = self.b.positions.len();
+            let previous = self.b.last.clone().expect("the timeline has a position");
+            let position = Pos {
+                pos,
+                sha: format!("proposal/{}/v{}", p.name, proposal::pad(v.number)),
+                subject: label.clone(),
+                body: if v.number == p.counted { summary.clone() } else { String::new() },
+                pr: None,
+                pr_boundary: false,
+                break_before: false,
+                kind: "proposal".into(),
+                time: None,
+            };
+            let changes = diff(&previous, &g, &step);
+            self.b.push(position, g.clone(), Some(changes));
+            let whole = diff(&base, &g, &renames);
+            let id = format!("v:{}", v.number);
+            let selection = self.b.selection(&id, &label, (base_pos, pos), &base, &g, &whole);
+            selections.insert(id, selection);
+            before = renames;
+        }
     }
 }
 

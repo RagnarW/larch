@@ -254,3 +254,101 @@ fn a_snapshot_right_after_a_switch_belongs_to_the_new_branch() {
     let (parent, main) = lines.trim().split_once('\n').expect("two lines");
     assert_eq!(parent, main, "the parent of the snapshot is the head of main");
 }
+
+#[test]
+fn proposals_are_listed_compared_and_opened_on_their_own_base() {
+    let root = tempfile::tempdir().expect("a temp folder");
+    let work = repository(root.path());
+    let cache = root.path().join("cache");
+    let base = rev(&work, "main");
+    let save = |name: &str, branch: &str, items: Value, note: &str| {
+        let file = root.path().join(format!("{name}.json"));
+        let version =
+            serde_json::json!({"title": name, "base": base, "branch": branch, "summary": "S.", "items": items});
+        std::fs::write(&file, version.to_string()).expect("the file is written");
+        let out = larch(&cache)
+            .current_dir(&work)
+            .args(["proposal", "save", "--note", note, "--name", name, "--file"])
+            .arg(&file)
+            .output()
+            .expect("larch runs");
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    };
+    let add = serde_json::json!([{"id": "a1", "op": "add", "type": "p.Cache", "kind": "class"}]);
+    save("p", "feat/x", add.clone(), "first");
+    save("q", "feat/q", serde_json::json!([{"id": "r1", "op": "remove", "type": "p.Store"}]), "first");
+    let server = start(&work, &cache);
+    let port = server.port;
+
+    // The branch timeline: p is bound and compared, q is listed; no plan position.
+    let t = json(port, "/api/timeline");
+    let list: Vec<(String, bool, bool)> = t["proposals"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|p| (p["name"].as_str().unwrap_or("").into(), p["bound"] == true, p["branchExists"] == true))
+        .collect();
+    assert_eq!(list, [("p".into(), true, true), ("q".into(), false, false)]);
+    assert_eq!(t["proposal"]["name"], "p");
+    assert_eq!(t["proposal"]["compare"]["whole"]["asPlanned"], serde_json::json!(["a1"]));
+    assert_eq!(kinds(&t), "base,local,live");
+
+    // A plan view: on demand, on its own base, with an ETag.
+    let (status, head, body) = request(port, "GET", "/api/proposal?name=q", "localhost", "");
+    assert_eq!(status, 200, "{body}");
+    let etag = head.lines().find_map(|l| l.strip_prefix("etag: ")).expect("an ETag").trim().to_string();
+    assert!(etag.len() == 18 && etag.starts_with('"') && etag.ends_with('"'), "{etag}");
+    let q: Value = serde_json::from_str(&body).expect("JSON");
+    assert_eq!(kinds(&q), "base,proposal");
+    assert_eq!(q["positions"][1]["body"], "S.", "the version that counts has the summary");
+    assert_eq!(q["proposal"]["bound"], false);
+    assert_eq!(q["proposal"]["compare"], serde_json::json!({}));
+    assert!(q.get("proposals").is_none());
+    let removed: Vec<&Value> =
+        q["changes"].as_array().expect("changes").iter().filter(|c| c["kind"] == "REMOVED").collect();
+    assert_eq!(removed.len(), 1);
+    assert_eq!(q["types"][removed[0]["type"].as_u64().expect("an id") as usize]["fqn"], "p.Store");
+    let same = format!("Host: localhost\r\nIf-None-Match: {etag}\r\n");
+    assert_eq!(request_with(port, "GET", "/api/proposal?name=q", &same, "").0, 304);
+    for bad in ["nothing", "..%2Fq", ""] {
+        assert_eq!(request(port, "GET", &format!("/api/proposal?name={bad}"), "localhost", "").0, 404, "{bad}");
+    }
+    assert_eq!(request(port, "POST", "/api/proposal?name=q", "localhost", "").0, 405);
+
+    // A new version changes the ETag. A new version of the bound proposal shows on the branch timeline by itself.
+    save("q", "feat/q", serde_json::json!([]), "second");
+    let (status, head, body) = request_with(port, "GET", "/api/proposal?name=q", &same, "");
+    assert_eq!(status, 200);
+    assert!(!head.contains(&etag));
+    let q: Value = serde_json::from_str(&body).expect("JSON");
+    assert_eq!(q["proposal"]["counted"], 2);
+    let bodies: Vec<&Value> = q["positions"].as_array().expect("positions").iter().map(|p| &p["body"]).collect();
+    assert_eq!(
+        bodies[1..],
+        [&serde_json::json!(""), &serde_json::json!("S.")],
+        "only the version that counts has the summary"
+    );
+
+    // A plan that moves a type in v1 and keeps it in place in v2: the step into v2 moves it back.
+    let depot = serde_json::json!([{"id": "m1", "op": "move", "type": "p.Store", "to": "p.depot.Depot"}]);
+    save("m", "feat/m", depot, "first");
+    save("m", "feat/m", serde_json::json!([]), "second");
+    let m: Value =
+        serde_json::from_str(&request(port, "GET", "/api/proposal?name=m", "localhost", "").2).expect("JSON");
+    let at = |pos: u64| -> Vec<String> {
+        let changes = m["changes"].as_array().expect("changes");
+        let fqn =
+            |id: &Value| m["types"][id.as_u64().expect("an id") as usize]["fqn"].as_str().unwrap_or("").to_string();
+        changes
+            .iter()
+            .filter(|c| c["pos"] == pos)
+            .map(|c| format!("{} {}", c["kind"].as_str().unwrap_or(""), fqn(&c["type"])))
+            .collect()
+    };
+    assert_eq!(at(1), ["MOVED p.depot.Depot"]);
+    assert_eq!(at(2), ["MOVED p.Store"], "the step into v2 moves the type back");
+    save("p", "feat/x", add, "second");
+    until("the new version on the timeline", || {
+        Some(json(port, "/api/timeline")).filter(|t| t["proposal"]["counted"] == 2)
+    });
+}

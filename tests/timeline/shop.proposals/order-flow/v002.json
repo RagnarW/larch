@@ -1,0 +1,68 @@
+{
+  "title": "Cache, store and events for orders",
+  "base": "6f19af9015cf190f778f371bdb0a0d64cdff794b",
+  "branch": "feat/order-events",
+  "summary": "Cache placed orders, give the codec its own package, write records through one writer, and drop the compactor. Audit each order, and publish an event from the order service, not the handler.",
+  "items": [
+    {
+      "id": "a1",
+      "op": "add",
+      "type": "org.example.core.OrderCache",
+      "kind": "class",
+      "why": "Reads do not go to the store."
+    },
+    {
+      "id": "e1",
+      "op": "edge",
+      "from": "org.example.core.OrderService",
+      "to": "org.example.core.OrderCache",
+      "kind": "uses"
+    },
+    {
+      "id": "m1",
+      "op": "move",
+      "type": "org.example.store.RecordCodec",
+      "to": "org.example.store.codec.RecordCodec"
+    },
+    {
+      "id": "a2",
+      "op": "add",
+      "type": "org.example.store.RecordWriter",
+      "kind": "class",
+      "why": "One owner for writes."
+    },
+    {
+      "id": "r1",
+      "op": "remove",
+      "type": "org.example.store.Compactor"
+    },
+    {
+      "id": "a3",
+      "op": "add",
+      "type": "org.example.core.OrderAudit",
+      "kind": "class",
+      "why": "A record of each placed order."
+    },
+    {
+      "id": "e2",
+      "op": "edge",
+      "from": "org.example.app.OrderHandler",
+      "to": "org.example.core.OrderAudit",
+      "kind": "uses"
+    },
+    {
+      "id": "e3",
+      "op": "unedge",
+      "from": "org.example.app.OrderHandler",
+      "to": "org.example.core.events.EventBus",
+      "kind": "uses"
+    },
+    {
+      "id": "e4",
+      "op": "edge",
+      "from": "org.example.core.OrderService",
+      "to": "org.example.core.events.EventBus",
+      "kind": "uses"
+    }
+  ]
+}

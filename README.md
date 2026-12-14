@@ -22,6 +22,9 @@ Status: early. These commands work:
   turn.
 - `larch serve --timeline FILE` serves a stored timeline instead: the map of one pull request, one commit, or the
   whole stack.
+- `larch proposal save|agree|restore|note|realized|check|guide --name NAME` keeps a planned architecture change as
+  versions, and compares it with the code. The page shows each proposal as a plan, and compares it with the branch
+  ([docs/proposals.md](docs/proposals.md)).
 - `larch flow check --file FILE` checks a flow: a description of how something works, step by step, with the classes
   of each step. The flows in `.larch/flows/` show in the Flow tab of the page ([docs/flows.md](docs/flows.md)).
 

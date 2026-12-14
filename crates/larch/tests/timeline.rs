@@ -1,13 +1,14 @@
 //! The timelines of fixture stacks, compared with their golden files. Each bundle in `tests/timeline/` holds a made-up
 //! repository; each `NAME.stack.json` a stack in it, and `NAME.timeline.json` the expected timeline:
 //! - `shop`: three pull requests: new, moved and removed types, uses that start, stop and move. It has a flow
-//!   (`shop.flows/`), with a variant and drift.
+//!   (`shop.flows/`), with a variant and drift, and a proposal with two versions and a note (`shop.proposals/`),
+//!   bound to the head branch of the top pull request.
 //! - `edge`: four pull requests: a merge commit, a pull request that is not restacked (its first position repeats a
 //!   commit), one with no commits, moves between packages, modules and test code, a kind change, a path outside ASCII.
 //! - `edge-top-empty`: the first three of them, so the top pull request has no commits.
 //!
-//! Black-box: the test clones the bundle and runs `larch index` on it, with the flows in `BUNDLE.flows/` (no folder: no
-//! flows).
+//! Black-box: the test clones the bundle and runs `larch index` on it, with the flows in `BUNDLE.flows/` and the
+//! proposals in `BUNDLE.proposals/` (no folder: none).
 //!
 //! The compare first normalises both sides: type ids become FQNs, positions become SHAs, lists whose order means
 //! nothing become objects, and the fields that change from run to run go. Then all values must be the same.
@@ -167,6 +168,50 @@ fn normalise(mut d: Value) -> Value {
             .collect();
         f["touched"] = Value::Object(touched);
     }
+
+    // The compare of the proposal: types and edges by name, each with the item that it follows from.
+    if let Some(compare) = d.get_mut("proposal").and_then(|p| p.get_mut("compare")).and_then(Value::as_object_mut) {
+        for c in compare.values_mut() {
+            let not_planned = &mut c["notPlanned"];
+            for (types, links) in [("types", "links"), ("changed", "changedLinks")] {
+                let ids = take(not_planned, types);
+                let ls = take(not_planned, links);
+                let mut named = BTreeSet::new();
+                for (i, id) in ids.as_array().unwrap().iter().enumerate() {
+                    let t = &fqns[index(id)];
+                    named.insert(match ls.get(i).filter(|l| !l.is_null()) {
+                        None => t.clone(),
+                        Some(l) => {
+                            let verb = match (l["out"].as_bool().unwrap(), l["past"].as_bool().unwrap()) {
+                                (true, false) => "uses",
+                                (true, true) => "used",
+                                (false, false) => "used by",
+                                (false, true) => "was used by",
+                            };
+                            format!("{t} <- {} {verb} {}", l["item"].as_str().unwrap(), fqns[index(&l["type"])])
+                        }
+                    });
+                }
+                not_planned[types] = json!(named);
+            }
+            let edges: BTreeSet<String> = take(not_planned, "edges")
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| {
+                    let item = e.get("item").and_then(Value::as_str).map_or(String::new(), |i| format!(" <- {i}"));
+                    format!(
+                        "{} -> {} {} {}{item}",
+                        fqns[index(&e["source"])],
+                        fqns[index(&e["target"])],
+                        e["kind"].as_str().unwrap(),
+                        e["op"].as_str().unwrap()
+                    )
+                })
+                .collect();
+            not_planned["edges"] = json!(edges);
+        }
+    }
     d
 }
 
@@ -223,6 +268,8 @@ fn check(dir: &Path, root: &Path, bundle: &str, name: &str) -> Vec<String> {
         .arg(&out)
         .arg("--flows")
         .arg(dir.join(format!("{bundle}.flows")))
+        .arg("--proposals")
+        .arg(dir.join(format!("{bundle}.proposals")))
         .env("LARCH_CACHE", root.join(".cache"))
         .output()
         .expect("larch runs");

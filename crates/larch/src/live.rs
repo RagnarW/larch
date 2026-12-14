@@ -15,9 +15,10 @@ use crate::history::GitHistory;
 use crate::index::fetch_missing;
 use crate::worktree::WorkTree;
 use larch_core::timeline::{self, Data, Pr, Sync, TailPos, Timeline};
-use larch_core::{Cache, Error};
+use larch_core::{Cache, Error, Snapshot};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// More local commits than this means the wrong base branch: the timeline would take minutes to build.
@@ -37,7 +38,13 @@ pub struct Options {
     pub local: bool,
     /// The quiet period after which the working tree is kept as a snapshot. Zero: never.
     pub quiet: Duration,
+    /// The proposals in a folder that the user names: a proposal there also binds to the head branch of the top pull
+    /// request. None: `.larch/proposals` of the working tree.
+    pub proposals: Option<PathBuf>,
 }
+
+/// At most this many graphs of plan bases are kept: building one on a large tree takes seconds.
+const MAX_PLAN_BASES: usize = 4;
 
 /// What a check for changes on GitHub needs, as of the last build.
 #[derive(Clone, Debug, Default)]
@@ -60,6 +67,11 @@ pub struct Live<'a> {
     /// The name in the key of the timeline: the repository on GitHub, or the folder.
     name: String,
     flows_dir: PathBuf,
+    proposals_dir: PathBuf,
+    /// The names, sizes and times of the proposal files that the data was made with.
+    proposal_files: String,
+    /// The graphs of the bases of plan views, the last used first.
+    plan_bases: Vec<(String, Rc<Snapshot>)>,
     options: Options,
     work: WorkTree,
     stops: Option<BTreeSet<String>>,
@@ -97,6 +109,9 @@ impl<'a> Live<'a> {
             slug,
             name,
             flows_dir: crate::flows::dir_of(repo),
+            proposals_dir: options.proposals.clone().unwrap_or_else(|| crate::proposals::dir_of(repo)),
+            proposal_files: String::new(),
+            plan_bases: Vec::new(),
             options,
             work,
             stops: None,
@@ -188,6 +203,8 @@ impl<'a> Live<'a> {
         };
         let timeline = Timeline::remote(&mut self.history, &self.name, &segments, &bottom, &net_base, warnings)?;
         self.failed = None;
+        // A plan on the base of the branch uses its graph.
+        self.remember_plan_base(&bottom, timeline.base_graph());
         self.timeline = Some(timeline);
         self.start = start;
         self.stack = stack;
@@ -300,6 +317,39 @@ impl<'a> Live<'a> {
         Ok(false)
     }
 
+    /// True when a proposal file changed since the last update (a new version, an agree, a note). The data is made
+    /// again; the positions stay. A snapshot of the working tree counts Java files only, so this check is separate.
+    pub fn proposals_changed(&mut self) -> Result<bool, Error> {
+        if self.timeline.is_none() || crate::proposals::files_stamp(&self.proposals_dir) == self.proposal_files {
+            return Ok(false);
+        }
+        self.retry = true;
+        self.update_local()?;
+        self.retry = false;
+        Ok(true)
+    }
+
+    /// The plan view of the proposal `name`, on its own base. None when there is no such proposal, or it cannot be
+    /// read.
+    pub fn plan(&mut self, name: &str) -> Result<Option<Data>, Error> {
+        let Some(p) = crate::proposals::load(&self.proposals_dir, name, &self.git) else { return Ok(None) };
+        let base_name = p.version.base.clone().unwrap_or_default();
+        let base = self
+            .git
+            .resolve(&base_name)?
+            .ok_or_else(|| format!("the base {base_name} of the proposal {name} is not a commit"))?;
+        let cached = self.plan_bases.iter().find(|(sha, _)| *sha == base).map(|(_, g)| g.clone());
+        let (data, graph) = Timeline::plan(&mut self.history, &self.name, p, &base, cached, clock::now())?;
+        self.remember_plan_base(&base, graph);
+        Ok(Some(data))
+    }
+
+    fn remember_plan_base(&mut self, base: &str, graph: Rc<Snapshot>) {
+        self.plan_bases.retain(|(sha, _)| sha != base);
+        self.plan_bases.insert(0, (base.to_string(), graph));
+        self.plan_bases.truncate(MAX_PLAN_BASES);
+    }
+
     /// True when the timeline is of the checkout now: git does not change the working tree, and HEAD and the branch
     /// are the ones of the last update.
     pub fn current(&self) -> bool {
@@ -374,8 +424,14 @@ impl<'a> Live<'a> {
             }
         }
         let timeline = self.timeline.as_mut().expect("the timeline is built");
-        // Read the flow files again: an edit of a flow shows at the next update.
+        // Read the flow and proposal files again: an edit shows at the next update.
         timeline.set_flows(crate::flows::files(&self.flows_dir, None));
+        self.proposal_files = crate::proposals::files_stamp(&self.proposals_dir);
+        timeline.set_proposals(crate::proposals::read(
+            &self.proposals_dir,
+            &self.git,
+            self.options.proposals.is_some(),
+        ));
         timeline.set_local(&mut self.history, &branch, &diff_base, &tail, warnings, Some(sync))?;
         let mut data = timeline.data(&mut self.history, clock::now())?;
         data.stats.files_parsed = self.history.analyser.parsed.load(std::sync::atomic::Ordering::Relaxed);
@@ -501,7 +557,8 @@ mod tests {
         java(&repo, "Cache", "Store store;");
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "-q", "-m", "Add a cache"]);
-        let options = Options { pr: None, base: Some("main".into()), local: true, quiet: Duration::ZERO };
+        let options =
+            Options { pr: None, base: Some("main".into()), local: true, quiet: Duration::ZERO, proposals: None };
         let mut live = Live::new(&repo, &NoCache, options).expect("the live state");
         live.rebuild().expect("the first build");
         (root, repo, live)

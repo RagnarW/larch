@@ -8,6 +8,8 @@
 //!                        gives the head of the stream only.
 //! POST /api/refresh      build everything again now
 //! POST /api/autorefresh  body `true` or `false`: build again when GitHub changes, or only mark the data stale
+//! GET  /api/proposal?name=NAME  the plan view of a proposal, on its own base. ETag: a hash of the proposal files;
+//!                        with the same If-None-Match, 304.
 //! POST /api/snapshot     keep the working tree now as a snapshot (the button on the page, or a hook). A tick runs
 //!                        first, so that the snapshot belongs to the HEAD of now.
 //! GET  /*                the UI
@@ -21,7 +23,8 @@ use crate::clock;
 use crate::git::Git;
 use crate::live::{self, Live, Options, Remote};
 use crate::serve::{
-    Body, Reply, embedded, file, header_of, open_browser, path_of, read_only, refuse, send, ui_build, warn_without_ui,
+    Body, Reply, embedded, file, header_of, open_browser, path_of, query_param, read_only, refuse, send, ui_build,
+    warn_without_ui,
 };
 use crate::server_file::ServerFile;
 use larch_core::{Cache, Error, NoCache};
@@ -45,6 +48,8 @@ pub struct Settings {
 enum Command {
     Refresh,
     Snapshot(Sender<Result<bool, String>>),
+    /// The plan view of a proposal, as JSON; none when there is no such proposal.
+    Plan(String, Sender<Result<Option<Vec<u8>>, String>>),
 }
 
 #[derive(Default)]
@@ -69,6 +74,7 @@ struct Shared {
     /// One sender for each open event stream.
     clients: Mutex<Vec<Sender<String>>>,
     commands: Sender<Command>,
+    proposals_dir: PathBuf,
     quiet_seconds: u64,
     ui: Option<String>,
 }
@@ -187,6 +193,7 @@ fn serve(
         state: Mutex::new(State { auto_refresh: true, ..State::default() }),
         clients: Mutex::new(Vec::new()),
         commands,
+        proposals_dir: options.proposals.clone().unwrap_or_else(|| crate::proposals::dir_of(&repo)),
         quiet_seconds: options.quiet.as_secs(),
         ui: ui_build(),
     });
@@ -250,6 +257,13 @@ fn work(live: &mut Live, shared: &Shared, commands: Receiver<Command>, tick: Dur
                 }
                 let _ = reply.send(result);
             }
+            Ok(Command::Plan(name, reply)) => {
+                let result = live
+                    .plan(&name)
+                    .and_then(|d| d.map(|d| serde_json::to_vec(&d)).transpose().map_err(Error::from))
+                    .map_err(|e| e.to_string());
+                let _ = reply.send(result);
+            }
             Err(RecvTimeoutError::Timeout) => {
                 check_work_tree(live, shared);
                 shared.state().ticks += 1;
@@ -276,7 +290,15 @@ fn check_work_tree(live: &mut Live, shared: &Shared) {
             let last = data.positions.last().map_or("", |p| p.subject.as_str());
             println!("local: {} positions, {last} ({} ms)", data.positions.len(), started.elapsed().as_millis());
         }
-        Ok(false) => {}
+        Ok(false) => match live.proposals_changed() {
+            // An open plan view asks for its plan again.
+            Ok(true) => {
+                publish_or_report(live, shared);
+                println!("proposals changed");
+            }
+            Ok(false) => {}
+            Err(e) => shared.state().problem = Some(e.to_string()),
+        },
         Err(e) => {
             // The next tick tries again: print the same failure once.
             let problem = Some(e.to_string());
@@ -376,8 +398,9 @@ fn handle(mut request: tiny_http::Request, shared: &Shared) {
             ..Reply::text(200, String::new())
         },
         "/api/timeline" if get => Reply::json(200, Body::Shared(shared.state().timeline.clone())),
+        "/api/proposal" if get => plan(&request, shared),
         "/api/status" if get => Reply::json(200, Body::Text(shared.status().to_string())),
-        "/api/events" | "/api/timeline" | "/api/status" => Reply::wrong_method("GET, HEAD"),
+        "/api/events" | "/api/timeline" | "/api/status" | "/api/proposal" => Reply::wrong_method("GET, HEAD"),
         "/api/refresh" if post => {
             shared.queue_refresh();
             Reply::json(202, Body::Text(shared.status().to_string()))
@@ -411,6 +434,30 @@ fn handle(mut request: tiny_http::Request, shared: &Shared) {
         _ => Reply::wrong_method("GET, HEAD"),
     };
     send(request, reply);
+}
+
+/// The plan view of the proposal in the query, with its ETag; 304 when `If-None-Match` has the same ETag. The stamp
+/// comes from the files, so a 304 needs no build.
+fn plan(request: &tiny_http::Request, shared: &Shared) -> Reply {
+    let name = query_param(request.url(), "name").unwrap_or_default();
+    let Some(dir) = crate::proposals::folder(&shared.proposals_dir, &name) else {
+        return Reply::text(404, format!("no proposal {name}"));
+    };
+    let etag = match crate::proposals::stamp(&dir) {
+        Ok(stamp) => format!("\"{stamp}\""),
+        Err(e) => return Reply::text(500, e.to_string()),
+    };
+    if header_of(request, "If-None-Match").as_deref() == Some(etag.as_str()) {
+        return Reply { etag: Some(etag), ..Reply::text(304, String::new()) };
+    }
+    let (reply, answer) = mpsc::channel();
+    let _ = shared.commands.send(Command::Plan(name.clone(), reply));
+    match answer.recv() {
+        Ok(Ok(Some(json))) => Reply { etag: Some(etag), ..Reply::json(200, Body::Shared(json.into())) },
+        Ok(Ok(None)) => Reply::text(404, format!("no proposal {name}")),
+        Ok(Err(e)) => Reply::text(500, e),
+        Err(_) => Reply::text(500, "the live state stopped".into()),
+    }
 }
 
 /// An event stream: the status first, then each event, and a comment every 15 s so that the connection stays open.

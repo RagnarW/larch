@@ -5,6 +5,7 @@
 
 pub mod changes;
 pub mod flow;
+pub mod proposal;
 pub mod rank;
 pub mod timeline;
 

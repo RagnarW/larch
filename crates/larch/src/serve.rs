@@ -56,6 +56,8 @@ pub(crate) struct Reply {
     pub cache_control: Option<&'static str>,
     /// The methods that the path takes, for a 405.
     pub allow: Option<&'static str>,
+    /// The version of the content, for a request with `If-None-Match`.
+    pub etag: Option<String>,
     pub body: Body,
 }
 
@@ -66,12 +68,13 @@ impl Reply {
             content_type: "text/plain; charset=utf-8",
             cache_control: None,
             allow: None,
+            etag: None,
             body: Body::Text(text),
         }
     }
 
     pub fn json(status: u16, json: Body) -> Reply {
-        Reply { status, content_type: "application/json", cache_control: None, allow: None, body: json }
+        Reply { status, content_type: "application/json", cache_control: None, allow: None, etag: None, body: json }
     }
 
     /// 405, with the methods that the path takes in `Allow`.
@@ -149,6 +152,9 @@ pub(crate) fn send(request: tiny_http::Request, reply: Reply) {
     if let Some(allow) = reply.allow {
         headers.push(header("Allow", allow));
     }
+    if let Some(etag) = &reply.etag {
+        headers.push(header("ETag", etag));
+    }
     // The length is known, so send it, not chunks. tiny_http leaves out the body for HEAD.
     let length = reply.body.as_ref().len();
     let body = std::io::Cursor::new(reply.body);
@@ -215,6 +221,13 @@ pub(crate) fn read_only(method: &str) -> bool {
     method == "GET" || method == "HEAD"
 }
 
+/// The decoded value of a parameter of the query of a URL (`+` is a space).
+pub(crate) fn query_param(url: &str, key: &str) -> Option<String> {
+    let query = url.split('#').next()?.split_once('?')?.1;
+    let value = query.split('&').find_map(|pair| pair.strip_prefix(key)?.strip_prefix('='))?;
+    decode(&value.replace('+', " "))
+}
+
 /// The decoded path of a URL, without its query. A reply of 400 for a bad escape or a path with `..`.
 pub(crate) fn path_of(url: &str) -> Result<String, Reply> {
     let raw = url.split(['?', '#']).next().unwrap_or("");
@@ -242,7 +255,14 @@ pub(crate) fn file(path: &str, files: &Files) -> Reply {
     } else {
         None
     };
-    Reply { status: 200, content_type: content_type(name), cache_control, allow: None, body: Body::Static(bytes) }
+    Reply {
+        status: 200,
+        content_type: content_type(name),
+        cache_control,
+        allow: None,
+        etag: None,
+        body: Body::Static(bytes),
+    }
 }
 
 fn content_type(name: &str) -> &'static str {
@@ -393,6 +413,15 @@ mod tests {
             &files,
         );
         assert_eq!(reply.status, 403);
+    }
+
+    #[test]
+    fn query_parameters_are_decoded() {
+        assert_eq!(query_param("/api/proposal?name=q", "name").as_deref(), Some("q"));
+        assert_eq!(query_param("/x?a=1&name=..%2Fp#f", "name").as_deref(), Some("../p"));
+        assert_eq!(query_param("/x?names=a&name=b+c", "name").as_deref(), Some("b c"));
+        assert_eq!(query_param("/x?name=", "name").as_deref(), Some(""));
+        assert_eq!(query_param("/x", "name"), None);
     }
 
     #[test]

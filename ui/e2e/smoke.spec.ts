@@ -65,7 +65,8 @@ for (const s of STATES) {
     await expect(page.locator('#prs .seg')).toHaveCount(3);
     await expect(page.locator('#prs .tick')).toHaveCount(6);
     await expect(page.locator('#summary .label')).toHaveText(s.label);
-    // The timeline has a flow, so the Map | Flow control shows. It has no proposals: the Plan control stays hidden.
+    // The timeline has a flow and a proposal, so the Map | Flow | Plan control shows. The Plan part of the panel
+    // shows only in the Plan view.
     await expect(page.locator('#view')).toBeVisible();
     await expect(page.locator('#plan')).toBeHidden();
     await expect(page.locator('#pane2')).toBeHidden();

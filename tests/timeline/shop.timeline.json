@@ -2554,5 +2554,249 @@
         ]
       }
     }
+  ],
+  "proposal": {
+    "name": "order-flow",
+    "title": "Cache, store and events for orders",
+    "branch": "feat/order-events",
+    "bound": true,
+    "versions": [
+      {
+        "number": 1,
+        "date": "2026-12-04T15:06:37Z",
+        "note": "First draft",
+        "items": [
+          {
+            "id": "a1",
+            "op": "add",
+            "type": "org.example.core.OrderCache",
+            "kind": "class",
+            "why": "Reads do not go to the store."
+          },
+          {
+            "id": "e1",
+            "op": "edge",
+            "to": "org.example.core.OrderCache",
+            "from": "org.example.core.OrderService",
+            "kind": "uses"
+          },
+          {
+            "id": "m1",
+            "op": "move",
+            "type": "org.example.store.RecordCodec",
+            "to": "org.example.store.codec.RecordCodec"
+          },
+          {
+            "id": "a2",
+            "op": "add",
+            "type": "org.example.store.RecordWriter",
+            "kind": "class",
+            "why": "One owner for writes."
+          },
+          {
+            "id": "r1",
+            "op": "remove",
+            "type": "org.example.store.Compactor"
+          }
+        ]
+      },
+      {
+        "number": 2,
+        "date": "2026-12-04T15:06:37Z",
+        "note": "Add the audit and the events",
+        "items": [
+          {
+            "id": "a1",
+            "op": "add",
+            "type": "org.example.core.OrderCache",
+            "kind": "class",
+            "why": "Reads do not go to the store."
+          },
+          {
+            "id": "e1",
+            "op": "edge",
+            "to": "org.example.core.OrderCache",
+            "from": "org.example.core.OrderService",
+            "kind": "uses"
+          },
+          {
+            "id": "m1",
+            "op": "move",
+            "type": "org.example.store.RecordCodec",
+            "to": "org.example.store.codec.RecordCodec"
+          },
+          {
+            "id": "a2",
+            "op": "add",
+            "type": "org.example.store.RecordWriter",
+            "kind": "class",
+            "why": "One owner for writes."
+          },
+          {
+            "id": "r1",
+            "op": "remove",
+            "type": "org.example.store.Compactor"
+          },
+          {
+            "id": "a3",
+            "op": "add",
+            "type": "org.example.core.OrderAudit",
+            "kind": "class",
+            "why": "A record of each placed order."
+          },
+          {
+            "id": "e2",
+            "op": "edge",
+            "to": "org.example.core.OrderAudit",
+            "from": "org.example.app.OrderHandler",
+            "kind": "uses"
+          },
+          {
+            "id": "e3",
+            "op": "unedge",
+            "to": "org.example.core.events.EventBus",
+            "from": "org.example.app.OrderHandler",
+            "kind": "uses"
+          },
+          {
+            "id": "e4",
+            "op": "edge",
+            "to": "org.example.core.events.EventBus",
+            "from": "org.example.core.OrderService",
+            "kind": "uses"
+          }
+        ]
+      }
+    ],
+    "agreed": 2,
+    "counted": 2,
+    "notes": [
+      {
+        "date": "2026-12-04T15:06:38Z",
+        "item": "a2",
+        "kind": "note",
+        "text": "The writer also writes the checksum."
+      }
+    ],
+    "compare": {
+      "whole": {
+        "asPlanned": [
+          "a1",
+          "e1",
+          "m1",
+          "a2",
+          "r1",
+          "e3",
+          "e4"
+        ],
+        "notDone": [
+          "a3",
+          "e2"
+        ],
+        "notPlanned": {
+          "types": [
+            19,
+            35
+          ],
+          "links": [
+            {
+              "item": "a1",
+              "type": 1,
+              "out": true,
+              "past": false
+            },
+            {
+              "item": "e1",
+              "type": 18,
+              "out": false,
+              "past": false
+            }
+          ],
+          "edges": [
+            {
+              "source": 8,
+              "target": 12,
+              "kind": "uses",
+              "op": "edge",
+              "item": "e2"
+            },
+            {
+              "source": 6,
+              "target": 12,
+              "kind": "uses",
+              "op": "unedge"
+            },
+            {
+              "source": 9,
+              "target": 22,
+              "kind": "uses",
+              "op": "unedge"
+            },
+            {
+              "source": 9,
+              "target": 23,
+              "kind": "uses",
+              "op": "unedge"
+            },
+            {
+              "source": 9,
+              "target": 27,
+              "kind": "uses",
+              "op": "unedge"
+            },
+            {
+              "source": 35,
+              "target": 34,
+              "kind": "implements",
+              "op": "edge"
+            }
+          ],
+          "changed": [
+            6,
+            9,
+            20,
+            24
+          ],
+          "changedLinks": [
+            {
+              "item": "e1",
+              "type": 18,
+              "out": false,
+              "past": false
+            },
+            {
+              "item": "e1",
+              "type": 18,
+              "out": false,
+              "past": false
+            },
+            {
+              "item": "a1",
+              "type": 1,
+              "out": true,
+              "past": false
+            },
+            {
+              "item": "r1",
+              "type": 28,
+              "out": true,
+              "past": true
+            }
+          ]
+        }
+      }
+    }
+  },
+  "proposals": [
+    {
+      "name": "order-flow",
+      "title": "Cache, store and events for orders",
+      "branch": "feat/order-events",
+      "counted": 2,
+      "agreed": 2,
+      "date": "2026-12-04T15:06:37Z",
+      "bound": true,
+      "branchExists": true
+    }
   ]
 }
