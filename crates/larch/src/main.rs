@@ -8,6 +8,8 @@ mod live;
 mod live_server;
 mod serve;
 mod server_file;
+#[cfg(test)]
+mod testing;
 mod worktree;
 
 use clap::{Parser, Subcommand};

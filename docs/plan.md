@@ -411,13 +411,16 @@ any other commit.
 - Snapshots belong to one HEAD. A commit or a checkout drops them, because the commits now hold the changes. Kept
   snapshots are saved in `<git-dir>/larch/worktree/snapshots.json` (at most 500), so a switch back to a branch brings
   them back.
+- A new file counts also when the user's config hides new files (`status.showUntrackedFiles=no`): the check asks git
+  for them.
 
 ### The live server
 
 ```text
 GET  /api/timeline     the timeline now
 GET  /api/status       key, autoRefresh, stale, indexing, lastCheck, problem, sync, quietSeconds, ticks, ui
-GET  /api/events       server-sent events: status, updated (the data changed; its data is the key), stale
+GET  /api/events       server-sent events: status, updated (the data changed; its data is the key), stale. HEAD:
+                       the head of the stream only
 POST /api/refresh      build everything again now; 202 with the status
 POST /api/autorefresh  body "true" or "false"; 400 for any other body
 POST /api/snapshot     keep the working tree now; {"added": true} or {"added": false}
@@ -426,13 +429,27 @@ GET  /*                the UI
 
 - The same rules as step 3: 127.0.0.1 only, 403 for a `Host` that does not name this machine, 400 for `..`. A path
   that changes state takes POST only, the others GET and HEAD only; a wrong method is 405 with `Allow`.
+- 403 also for an `Origin` that is not a page on this machine (`http://` and a local host name, any port). A form on
+  another site can post to 127.0.0.1 with a good `Host`; the browser then sends the origin of that site, or `null`.
+  Both servers (`--repo` and `--timeline`) have this rule.
 - Each tick (`--tick-ms`, 2000 by default) checks HEAD and the working tree. A new commit or a new live snapshot
   builds only the new positions at the end; the positions before stay, with their graphs. Another branch (with no
   `--pr`) builds everything again, because the branch can have another pull request. After a failed build for a
-  branch, the next try waits 30 s. While git holds `index.lock` (a checkout, a rebase step), the tick waits.
+  branch, the next try waits 30 s. While git changes the working tree, the tick waits: git holds `index.lock`
+  (a checkout, a merge, a rebase step), and a rebase that stops on a conflict keeps `rebase-merge` or `rebase-apply`
+  (HEAD is detached until it ends). A local update that fails runs again at each tick until it works; the server
+  prints the same failure once.
+- `POST /api/snapshot` runs a tick first, so that the snapshot belongs to the HEAD of now (a hook can commit or switch
+  just before). When the timeline is still not of the checkout now (git is busy, or the build of another branch
+  failed), the answer is `{"added": false}`: the parent of the snapshot would be the wrong commit.
 - Every `--interval` seconds (120) one `gh pr list` call checks GitHub: new heads, pull requests added or removed, or a
   pull request for a branch that had none. With auto-refresh on, the server builds again; else it marks the data
-  stale and sends `stale`. A failure (no network, a closed pull request) keeps the data and shows in `problem`.
+  stale and sends `stale`. A failure (no network, a closed pull request) keeps the data and shows in `problem`. The
+  check finds the stack from the pull request that the build found it from: from another pull request of the stack,
+  a sibling branch gives another stack, and the server would build again at each check.
+- At most one refresh waits: a second `POST /api/refresh`, or a change on GitHub, while one waits or runs, adds none.
+- The commits that `gh` gives for a pull request go to git as arguments, so each must be a full SHA (40 or 64 hex
+  digits); else the build stops with a message.
 - `ticks` counts the checks of the working tree, so a test can wait for a check that found nothing. `ui` names the
   main script of the embedded UI, so an open tab can see a new build.
 - **One thread owns the live state**: git, the analyser and the timeline. It runs the commands of the requests
@@ -440,7 +457,8 @@ GET  /*                the UI
   a request never waits on a build, except a snapshot, which waits for its answer. The check on GitHub runs in
   another thread and asks the owner to build again.
 - An event stream starts with the status, and sends a comment every 15 s so that the connection stays open. `updated`
-  comes after the new data is published, so a page that asks for the timeline then gets the new one.
+  comes after the new data is published, so a page that asks for the timeline then gets the new one. A new stream
+  joins before it reads the status, so no event between the two is lost.
 
 ### One server for each working tree
 
@@ -450,17 +468,29 @@ opens its page and exits 0. A file whose process is gone, or whose port does not
 server removes the file when it stops (also on Ctrl-C and SIGTERM). A linked working tree has its own git folder, so
 it has its own server.
 
+- A second `serve` during the first build prints the address too. The page of that address loads when the first build
+  is done: the server answers no request before then.
+- When the first build fails, `serve` prints the error, removes the file and exits 1.
+
 ### Tests
 
 - Unit tests: snapshots (a change makes a live snapshot, `keep` keeps it, only Java files count, an undone edit ends
   it, the quiet period keeps it, a new HEAD drops the snapshots and the old HEAD brings them back, the user's index
   does not change), the server file (a dead process and a closed port are no server; only the file of this process
-  is removed), the answer of a POST, and the ISO times.
+  is removed), the answer of a POST, and the ISO times. Also: a new file with `status.showUntrackedFiles=no`; the
+  `Origin` rule; full SHAs from `gh`. The live state on a repository with no GitHub: each sync state (`same`, `ahead`,
+  `behind`, `diverged`, `unrelated`, a detached HEAD, a branch below the top) with its counts and notes, no tick and
+  no build while `index.lock`, `rebase-merge` or `rebase-apply` exists, the 30 s wait after a failed build, a failed
+  local update that the next tick does again, and no snapshot when HEAD or the branch moved since the last tick.
 - A black-box test (`crates/larch/tests/live.rs`) serves a clone whose origin is a plain folder (so no call goes to
   GitHub): the first timeline (base, the commit that is not pushed, the working tree, with their segments and
   selections), the server file, the rules of the API, an event stream (status first, `updated` after an edit), an
   edit, `larch snapshot`, a commit, a second `serve`, and SIGTERM (the file goes; then `snapshot` exits 0 with a
-  message). A second test serves a branch at its base: one position, and the whole selection.
+  message). It also checks: 403 for a foreign `Origin`, HEAD on `/api/events`, and the selection of the local commits
+  after a second commit. A second test serves a branch at its base: one position, and the whole selection. A third
+  test switches the branch and asks for a snapshot before a tick: the snapshot is on the new branch, on its head.
+- `crates/larch/tests/github.rs` also serves a sibling branch with a check on GitHub every second: three checks build
+  nothing.
 - The golden tests of step 2b guard the timeline of `larch index`: the local part changed the timeline code, not its
   output.
 

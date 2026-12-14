@@ -7,6 +7,7 @@
 
 mod common;
 
+use common::server::{json, larch, serve, until};
 use common::{git, write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -75,6 +76,7 @@ fn index_pr_finds_the_stack_on_github_and_fetches_what_the_clone_lacks() {
         pr(1, "feat/a", "main", false)
     ]);
     std::fs::write(bin.join("prs.json"), list.to_string()).expect("the list is written");
+    let mut list = list;
     let gh = bin.join("gh");
     std::fs::write(
         &gh,
@@ -84,7 +86,7 @@ fn index_pr_finds_the_stack_on_github_and_fetches_what_the_clone_lacks() {
          [ -n \"$GH_FAIL\" ] && { echo 'gh: no network' >&2; exit 1; }\n\
          dir=$(dirname \"$0\")\n\
          case \"$*\" in\n\
-         \"pr list -R o/shop --state open --limit 5000 --json \"*body) cat \"$dir/prs.json\" ;;\n\
+         \"pr list -R o/shop --state open --limit 5000 --json \"*) cat \"$dir/prs.json\" ;;\n\
          \"api --paginate --jq .[].name repos/o/shop/branches?protected=true&per_page=100\") cat \"$dir/protected\" 2>/dev/null; exit 0 ;;\n\
          \"api --jq .default_branch repos/o/shop\") cat \"$dir/default\" ;;\n\
          *) echo \"fake gh: unexpected call: $*\" >&2; exit 1 ;;\n\
@@ -146,4 +148,29 @@ fn index_pr_finds_the_stack_on_github_and_fetches_what_the_clone_lacks() {
     let done = index("1", false);
     assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
     assert_eq!(timeline()["key"]["prs"], serde_json::json!([1, 2, 3]));
+
+    // #5 is a sibling of #2 on feat/a, listed after it: the stack of #5 is #1, #5. A check on GitHub must find the
+    // stack from #5 again, not from #1 (that gives #1, #2, #3): else the server builds everything at each check.
+    java(&work, "Sibling", "Cache cache;");
+    branch(&work, "feat/s", "feat/a", "Add a sibling");
+    list.as_array_mut().expect("a list").push(pr(5, "feat/s", "feat/a", false));
+    std::fs::write(bin.join("prs.json"), list.to_string()).expect("the list is written");
+    let mut command = larch(&root.path().join("cache"));
+    command.env("PATH", format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default()));
+    command.args(["serve", "--repo"]).arg(&work).args(["--port", "0", "--no-open", "--interval", "1"]);
+    let server = serve(command);
+    let built = json(server.port, "/api/timeline");
+    assert_eq!(built["key"]["prs"], serde_json::json!([1, 5]));
+    let mut last = String::new();
+    for n in 0..3 {
+        last = until(&format!("check {n} on GitHub"), || {
+            let check = json(server.port, "/api/status")["lastCheck"].as_str().unwrap_or("").to_string();
+            (!check.is_empty() && check != last).then_some(check)
+        });
+    }
+    let status = json(server.port, "/api/status");
+    assert_eq!(status["problem"], serde_json::Value::Null);
+    assert_eq!(status["stale"], false);
+    let now = json(server.port, "/api/timeline");
+    assert_eq!(now["generatedAt"], built["generatedAt"], "no build after the checks");
 }

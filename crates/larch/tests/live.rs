@@ -5,86 +5,26 @@
 
 mod common;
 
+use common::server::{Server, json, larch, request, request_with, serve, until};
 use common::{git, write};
 use serde_json::Value;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
-/// A running `larch serve --repo`, stopped on drop.
-struct Server {
-    child: Child,
-    port: u16,
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-fn larch(cache: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_larch"));
-    command.env("LARCH_CACHE", cache).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
-    command
-}
-
-/// Starts the server and reads the port from the address that it prints.
+/// Starts the server with a check of the working tree every 100 ms.
 fn start(repo: &Path, cache: &Path) -> Server {
-    let mut child = larch(cache)
-        .args(["serve", "--repo"])
-        .arg(repo)
-        .args(["--port", "0", "--no-open", "--tick-ms", "100", "--quiet-ms", "600000"])
-        .stdout(Stdio::piped())
-        .spawn()
-        .expect("larch starts");
-    let mut lines = BufReader::new(child.stdout.take().expect("stdout is piped")).lines();
-    let port = loop {
-        let line = lines.next().expect("larch prints the address").expect("a line");
-        if let Some(rest) = line.split("http://127.0.0.1:").nth(1) {
-            break rest.split('/').next().and_then(|p| p.parse().ok()).expect("a port");
-        }
-    };
-    // Keep reading, so that the server never waits on a full pipe.
-    std::thread::spawn(move || lines.for_each(drop));
-    Server { child, port }
+    start_with(repo, cache, "100")
 }
 
-/// Sends a request and returns the status, the headers (lower case) and the body.
-fn request(port: u16, method: &str, path: &str, host: &str, body: &str) -> (u16, String, String) {
-    let mut stream = TcpStream::connect(("127.0.0.1", port)).expect("the server accepts");
-    write!(
-        stream,
-        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    )
-    .expect("the request is sent");
-    let mut answer = String::new();
-    stream.read_to_string(&mut answer).expect("the answer is read");
-    let (head, body) = answer.split_once("\r\n\r\n").expect("the answer has a head");
-    let status = head.split(' ').nth(1).and_then(|s| s.parse().ok()).expect("a status");
-    (status, head.to_lowercase(), body.to_string())
-}
-
-fn json(port: u16, path: &str) -> Value {
-    let (status, _, body) = request(port, "GET", path, "localhost", "");
-    assert_eq!(status, 200, "{path}: {body}");
-    serde_json::from_str(&body).expect("JSON")
-}
-
-/// Calls `check` until it gives a value; fails after 30 s.
-fn until<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
-    let end = Instant::now() + Duration::from_secs(30);
-    loop {
-        if let Some(v) = check() {
-            return v;
-        }
-        assert!(Instant::now() < end, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+/// Starts the server with a check of the working tree every `tick_ms`.
+fn start_with(repo: &Path, cache: &Path, tick_ms: &str) -> Server {
+    let mut command = larch(cache);
+    command.args(["serve", "--repo"]).arg(repo);
+    command.args(["--port", "0", "--no-open", "--tick-ms", tick_ms, "--quiet-ms", "600000"]);
+    serve(command)
 }
 
 fn kinds(t: &Value) -> String {
@@ -159,6 +99,16 @@ fn the_live_timeline_follows_edits_snapshots_and_commits() {
     assert_eq!(request(port, "GET", "/api/status", &format!("evil.example:{port}"), "").0, 403);
     assert_eq!(request(port, "POST", "/api/timeline", "localhost", "").0, 405);
     assert_eq!(request(port, "GET", "/api/nothing", "localhost", "").0, 404);
+    // A form on another site can post here: the browser sends its origin.
+    let evil = "Host: localhost\r\nOrigin: http://evil.example\r\n";
+    assert_eq!(request_with(port, "POST", "/api/refresh", evil, "").0, 403);
+    assert_eq!(request_with(port, "POST", "/api/snapshot", "Host: localhost\r\nOrigin: null\r\n", "").0, 403);
+    let page = format!("Host: localhost:{port}\r\nOrigin: http://localhost:{port}\r\n");
+    assert_eq!(request_with(port, "GET", "/api/status", &page, "").0, 200);
+    // HEAD on the event stream gives its head, and ends.
+    let (status, head, body) = request(port, "HEAD", "/api/events", "localhost", "");
+    assert_eq!((status, body.as_str()), (200, ""));
+    assert!(head.contains("content-type: text/event-stream"), "{head}");
     let (status, _, body) = request(port, "POST", "/api/autorefresh", "localhost", "false");
     assert_eq!(status, 200);
     assert_eq!(serde_json::from_str::<Value>(&body).expect("JSON")["autoRefresh"], false);
@@ -204,6 +154,7 @@ fn the_live_timeline_follows_edits_snapshots_and_commits() {
     git(&work, &["commit", "-q", "-m", "Add the writer and the index"]);
     let t = until("the commit", || Some(json(port, "/api/timeline")).filter(|t| kinds(t) == "base,local,local"));
     assert_eq!(t["positions"][2]["subject"], "Add the writer and the index");
+    assert_eq!(t["selections"]["pr:0"]["to"], 2, "the selection of the local commits ends at the new one");
 
     // A second serve opens the page of the first.
     let out = larch(&cache).args(["serve", "--no-open", "--repo"]).arg(&work).output().expect("larch runs");
@@ -234,4 +185,27 @@ fn a_branch_at_its_base_has_one_position_and_a_whole_selection() {
     assert_eq!(kinds(&t), "base");
     assert_eq!(t["selections"]["whole"]["label"], "Whole branch");
     assert_eq!(t["sync"]["note"], "Branch main has no open PR. Compared with origin/main.");
+}
+
+#[test]
+fn a_snapshot_right_after_a_switch_belongs_to_the_new_branch() {
+    let root = tempfile::tempdir().expect("a temp folder");
+    let work = repository(root.path());
+    let cache = root.path().join("cache");
+    // No tick runs during the test: the snapshot request must see the switch itself.
+    let server = start_with(&work, &cache, "600000");
+    assert_eq!(json(server.port, "/api/status")["sync"]["branch"], "feat/x");
+    // The new file that is not committed stays in the working tree.
+    git(&work, &["switch", "-q", "main"]);
+    let out = larch(&cache).args(["snapshot", "--repo"]).arg(&work).output().expect("larch runs");
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), r#"{"added":true}"#);
+    let t = json(server.port, "/api/timeline");
+    assert_eq!(t["sync"]["branch"], "main");
+    assert_eq!(kinds(&t), "base,snapshot");
+    let snapshot = t["positions"][1]["sha"].as_str().expect("a SHA");
+    let parent = Command::new("git").arg("-C").arg(&work).args(["rev-parse", &format!("{snapshot}^"), "main"]).output();
+    let lines = String::from_utf8(parent.expect("git runs").stdout).expect("UTF-8");
+    let (parent, main) = lines.trim().split_once('\n').expect("two lines");
+    assert_eq!(parent, main, "the parent of the snapshot is the head of main");
 }

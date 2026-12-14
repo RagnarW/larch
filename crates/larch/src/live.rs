@@ -62,6 +62,9 @@ pub struct Live<'a> {
     options: Options,
     work: WorkTree,
     stops: Option<BTreeSet<String>>,
+    /// The pull request that the stack of the last build was found from. A check on GitHub finds it from the same one:
+    /// from another pull request of the stack, a sibling branch gives another stack.
+    start: Option<u32>,
     stack: Option<Vec<Pr>>,
     timeline: Option<Timeline>,
     /// Position 0: the parent of the first commit.
@@ -75,6 +78,8 @@ pub struct Live<'a> {
     data: Option<Data>,
     /// The branch and the time of the last failed build.
     failed: Option<(Option<String>, Instant)>,
+    /// The last local update failed: the next tick does it again, also when HEAD is the same.
+    retry: bool,
 }
 
 impl<'a> Live<'a> {
@@ -93,6 +98,7 @@ impl<'a> Live<'a> {
             options,
             work,
             stops: None,
+            start: None,
             stack: None,
             timeline: None,
             bottom: String::new(),
@@ -102,6 +108,7 @@ impl<'a> Live<'a> {
             base_used: None,
             data: None,
             failed: None,
+            retry: false,
         })
     }
 
@@ -110,12 +117,12 @@ impl<'a> Live<'a> {
         self.data.as_ref().expect("the first build is done")
     }
 
-    /// What the check for changes on GitHub needs. The stack is found from its bottom pull request.
+    /// What the check for changes on GitHub needs.
     pub fn remote(&self) -> Remote {
         let key = self.data.as_ref().map(|d| d.key.clone());
         Remote {
             slug: self.slug.clone(),
-            start: self.options.pr.or_else(|| self.stack.as_ref().map(|s| s[0].number)),
+            start: self.start,
             branch: self.branch.clone(),
             prs: key.as_ref().map(|k| k.prs.clone()).unwrap_or_default(),
             head_oids: key.map(|k| k.head_oids).unwrap_or_default(),
@@ -180,15 +187,18 @@ impl<'a> Live<'a> {
         let timeline = Timeline::remote(&mut self.history, &self.name, &segments, &bottom, &net_base, warnings)?;
         self.failed = None;
         self.timeline = Some(timeline);
+        self.start = start;
         self.stack = stack;
         self.bottom = bottom;
         self.net_base = net_base;
         self.base_used = base_used;
         self.branch = branch.clone();
         self.head = head;
+        self.retry = true;
         self.work.reset(&self.head)?;
         self.work.poll()?;
         self.update_local()?;
+        self.retry = false;
         let data = self.data.as_mut().expect("the local part was set");
         data.stats.index_millis = started.elapsed().as_millis() as u64;
         let what = start.map_or_else(
@@ -232,7 +242,7 @@ impl<'a> Live<'a> {
     /// True when another branch is checked out and there is no `--pr`: the new branch can belong to another pull
     /// request, so the whole timeline must be built again. After a failed build for the same branch, it waits.
     pub fn needs_rebuild(&self) -> bool {
-        if self.options.pr.is_some() || self.checkout_running() {
+        if self.options.pr.is_some() || self.git_busy() {
             return false;
         }
         let now = self.git.branch();
@@ -245,15 +255,19 @@ impl<'a> Live<'a> {
         }
     }
 
-    /// Git holds `index.lock` while it changes the working tree (a checkout, a merge, a rebase step): wait.
-    fn checkout_running(&self) -> bool {
-        self.git.git_path("index.lock").is_ok_and(|p| p.exists())
+    /// True while git changes the working tree: wait. Git holds `index.lock` during a checkout, a merge or a rebase
+    /// step. A rebase that stops on a conflict leaves HEAD detached until it ends: it keeps `rebase-merge` or
+    /// `rebase-apply`.
+    fn git_busy(&self) -> bool {
+        ["index.lock", "rebase-merge", "rebase-apply"]
+            .iter()
+            .any(|name| self.git.git_path(name).is_ok_and(|p| p.exists()))
     }
 
     /// Checks HEAD and the working tree. True when the timeline changed. A change of branch with no `--pr` is left to
     /// [`Live::needs_rebuild`].
     pub fn tick(&mut self) -> Result<bool, Error> {
-        if self.checkout_running() {
+        if self.git_busy() {
             return Ok(false);
         }
         let head = self.git.head()?;
@@ -261,30 +275,49 @@ impl<'a> Live<'a> {
         if branch != self.branch && self.options.pr.is_none() {
             return Ok(false);
         }
-        if head != self.head || branch != self.branch {
+        if head != self.head || branch != self.branch || self.retry {
             self.head = head;
             self.branch = branch;
+            // Until the update works, each tick tries it again: the HEAD is already the new one.
+            self.retry = true;
             self.work.reset(&self.head)?;
             self.work.poll()?;
             self.update_local()?;
+            self.retry = false;
             return Ok(true);
         }
         if !self.options.local || !self.data().sync.as_ref().is_some_and(|s| s.tail) {
             return Ok(false);
         }
         if self.work.poll()? {
+            self.retry = true;
             self.update_local()?;
+            self.retry = false;
             return Ok(true);
         }
         Ok(false)
     }
 
+    /// True when the timeline is of the checkout now: git does not change the working tree, and HEAD and the branch
+    /// are the ones of the last update.
+    pub fn current(&self) -> bool {
+        !self.retry
+            && !self.git_busy()
+            && self.git.head().is_ok_and(|h| h == self.head)
+            && self.git.branch() == self.branch
+    }
+
     /// Keeps the working tree now as a snapshot (the button on the page, or a hook). True when a snapshot was added.
+    /// The caller does a tick first, so that the snapshot belongs to the HEAD of now. When the timeline is not of the
+    /// checkout now (another branch that is not built yet, or git is busy), there is no snapshot: its parent would be
+    /// the wrong commit.
     pub fn keep_snapshot(&mut self) -> Result<bool, Error> {
-        if !self.data().sync.as_ref().is_some_and(|s| s.tail) || !self.work.keep()? {
+        if !self.current() || !self.data().sync.as_ref().is_some_and(|s| s.tail) || !self.work.keep()? {
             return Ok(false);
         }
+        self.retry = true;
         self.update_local()?;
+        self.retry = false;
         Ok(true)
     }
 
@@ -441,4 +474,163 @@ pub fn remote_changed(remote: &Remote) -> Result<bool, Error> {
     let now = github::stack(&open, start, slug, &remote.stops, &mut Vec::new())?;
     Ok(now.iter().map(|p| p.number).collect::<Vec<_>>() != remote.prs
         || now.iter().map(|p| &p.head_ref_oid).ne(remote.head_oids.iter()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{git, java};
+    use larch_core::NoCache;
+    use std::path::PathBuf;
+
+    /// A repository with `main` (one commit) and `feat/a` (one more), and a live state built on `feat/a`, compared with
+    /// `main`.
+    fn setup() -> (tempfile::TempDir, PathBuf, Live<'static>) {
+        let root = tempfile::tempdir().expect("a temp folder");
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo).expect("the repo folder");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        java(&repo, "Store", "");
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "Base"]);
+        git(&repo, &["switch", "-q", "-c", "feat/a"]);
+        java(&repo, "Cache", "Store store;");
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "Add a cache"]);
+        let options = Options { pr: None, base: Some("main".into()), local: true, quiet: Duration::ZERO };
+        let mut live = Live::new(&repo, &NoCache, options).expect("the live state");
+        live.rebuild().expect("the first build");
+        (root, repo, live)
+    }
+
+    fn commit(repo: &Path, name: &str) -> String {
+        java(repo, name, "");
+        git(repo, &["add", "."]);
+        git(repo, &["commit", "-q", "-m", &format!("Add {name}")]);
+        git(repo, &["rev-parse", "HEAD"])
+    }
+
+    fn pr(number: u32, head: &str, oid: &str) -> Pr {
+        Pr {
+            number,
+            title: format!("PR {number}"),
+            head_ref_name: head.into(),
+            head_ref_oid: oid.into(),
+            base_ref_name: "main".into(),
+            base_ref_oid: String::new(),
+            state: "OPEN".into(),
+            is_cross_repository: false,
+            body: None,
+        }
+    }
+
+    #[test]
+    fn the_sync_state_compares_the_checkout_with_the_top_pull_request() {
+        let (_root, repo, mut live) = setup();
+        let pushed = git(&repo, &["rev-parse", "HEAD"]);
+        let base = git(&repo, &["rev-parse", "main"]);
+        let ahead = commit(&repo, "Index");
+        git(&repo, &["switch", "-q", "-c", "feat/s", "main"]);
+        let other = commit(&repo, "Other");
+        live.stack = Some(vec![pr(1, "feat/z", "0".repeat(40).as_str()), pr(2, "feat/a", &pushed)]);
+        let mut sync = |head: &str, branch: Option<&str>| {
+            live.head = head.into();
+            live.branch = branch.map(String::from);
+            let s = live.sync().expect("the sync state");
+            (s.state, s.ahead, s.behind, s.tail, s.detached, s.on_pr)
+        };
+        let same = sync(&pushed, Some("feat/a"));
+        assert_eq!(same, ("same".into(), 0, 0, true, false, Some(2)));
+        assert_eq!(sync(&ahead, Some("feat/a")), ("ahead".into(), 1, 0, true, false, Some(2)));
+        assert_eq!(sync(&base, Some("feat/a")), ("behind".into(), 0, 1, false, false, Some(2)));
+        assert_eq!(sync(&other, Some("feat/a")), ("diverged".into(), 1, 1, false, false, Some(2)));
+        assert_eq!(sync(&other, Some("feat/s")), ("unrelated".into(), 1, 1, false, false, None));
+        assert_eq!(sync(&pushed, None), ("same".into(), 0, 0, true, true, None));
+        let mut note = |head: &str, branch: Option<&str>| {
+            live.head = head.into();
+            live.branch = branch.map(String::from);
+            live.sync().expect("the sync state").note
+        };
+        assert_eq!(note(&ahead, Some("feat/a")), "Branch feat/a has 1 commit(s) that are not pushed to #2.");
+        assert_eq!(
+            note(&base, Some("feat/a")),
+            "Branch feat/a is 1 commit(s) behind #2 on GitHub. Pull to see local changes here."
+        );
+        assert_eq!(
+            note(&base, Some("feat/z")),
+            "Branch feat/z is the branch of #1, below the top of the stack. Local changes are shown only on the branch of #2."
+        );
+        assert_eq!(note(&pushed, None), "HEAD (detached) is the same as #2 on GitHub.");
+    }
+
+    #[test]
+    fn nothing_moves_while_git_changes_the_working_tree() {
+        let (_root, repo, mut live) = setup();
+        git(&repo, &["switch", "-q", "main"]);
+        let git_dir = repo.join(".git");
+        for busy in ["index.lock", "rebase-merge", "rebase-apply"] {
+            let path = git_dir.join(busy);
+            if busy == "index.lock" {
+                std::fs::write(&path, "").expect("the lock");
+            } else {
+                std::fs::create_dir(&path).expect("the rebase folder");
+            }
+            assert!(!live.needs_rebuild(), "{busy}");
+            assert!(!live.current(), "{busy}");
+            assert!(!live.tick().expect("a tick"), "{busy}");
+            if busy == "index.lock" {
+                std::fs::remove_file(&path).expect("the lock goes");
+            } else {
+                std::fs::remove_dir(&path).expect("the rebase folder goes");
+            }
+            assert!(live.needs_rebuild(), "after {busy}");
+        }
+    }
+
+    #[test]
+    fn a_failed_build_waits_before_it_tries_the_same_branch_again() {
+        let (_root, repo, mut live) = setup();
+        git(&repo, &["switch", "-q", "--orphan", "lone"]);
+        commit(&repo, "Lone");
+        assert!(live.needs_rebuild());
+        assert!(live.rebuild().is_err(), "the branch has no merge base with main");
+        assert!(!live.needs_rebuild(), "the same branch waits");
+        let (branch, at) = live.failed.clone().expect("the failure");
+        live.failed = Some((branch, at.checked_sub(RETRY + Duration::from_secs(1)).expect("an earlier time")));
+        assert!(live.needs_rebuild(), "after the wait");
+        live.failed = Some((Some("other".into()), Instant::now()));
+        assert!(live.needs_rebuild(), "another branch does not wait");
+    }
+
+    #[test]
+    fn a_failed_local_update_is_tried_again_at_the_next_tick() {
+        let (_root, repo, mut live) = setup();
+        let state = repo.join(".git/larch/worktree");
+        std::fs::remove_dir_all(&state).expect("the state folder goes");
+        std::fs::write(&state, "").expect("a file where the folder was");
+        let head = commit(&repo, "Index");
+        assert!(live.tick().is_err(), "the snapshot index cannot be made");
+        assert!(!live.current());
+        std::fs::remove_file(&state).expect("the file goes");
+        assert!(live.tick().expect("a tick"), "the update runs again");
+        assert_eq!(live.data().positions.last().map(|p| p.sha.as_str()), Some(head.as_str()));
+        assert!(live.current());
+    }
+
+    #[test]
+    fn a_snapshot_needs_the_timeline_of_the_checkout_now() {
+        let (_root, repo, mut live) = setup();
+        java(&repo, "Index", "");
+        git(&repo, &["switch", "-q", "main"]);
+        assert!(!live.keep_snapshot().expect("a snapshot"), "another branch: no snapshot");
+        git(&repo, &["switch", "-q", "feat/a"]);
+        assert!(live.keep_snapshot().expect("a snapshot"));
+        let head = commit(&repo, "Writer");
+        java(&repo, "Other", "");
+        assert!(!live.keep_snapshot().expect("a snapshot"), "a new HEAD: no snapshot before a tick");
+        assert!(live.tick().expect("a tick"));
+        assert!(live.keep_snapshot().expect("a snapshot"));
+        let kept = &live.work.kept()[0];
+        assert_eq!(git(&repo, &["rev-parse", &format!("{}^", kept.sha)]), head, "its parent is the new HEAD");
+    }
 }

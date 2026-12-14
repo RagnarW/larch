@@ -60,7 +60,20 @@ fn gh(args: &[&str]) -> Result<Vec<u8>, Error> {
 pub fn list_open(slug: &str, bodies: bool) -> Result<Vec<Pr>, Error> {
     let fields = if bodies { format!("{FIELDS},body") } else { FIELDS.to_string() };
     let out = gh(&["pr", "list", "-R", slug, "--state", "open", "--limit", "5000", "--json", &fields])?;
-    Ok(serde_json::from_slice(&out).map_err(|e| format!("gh pr list printed no list of PRs: {e}"))?)
+    let prs: Vec<Pr> = serde_json::from_slice(&out).map_err(|e| format!("gh pr list printed no list of PRs: {e}"))?;
+    for pr in &prs {
+        check_oid(pr.number, &pr.head_ref_oid)?;
+        check_oid(pr.number, &pr.base_ref_oid)?;
+    }
+    Ok(prs)
+}
+
+/// The commits of a pull request go to git as arguments: each must be a full SHA (SHA-1 or SHA-256), not a name.
+fn check_oid(number: u32, oid: &str) -> Result<(), Error> {
+    if matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Ok(());
+    }
+    Err(format!("gh gave PR #{number} a commit that is not a SHA: {oid:?}").into())
 }
 
 /// The open pull request (not from a fork) whose head branch is `branch`, if there is one.
@@ -194,6 +207,15 @@ mod tests {
         let mut warnings = Vec::new();
         let stack = stack(open, start, "o/r", &stops(&["main", "release"]), &mut warnings).expect("a stack");
         (stack.iter().map(|p| p.number).collect(), warnings)
+    }
+
+    #[test]
+    fn commits_must_be_full_shas() {
+        assert!(check_oid(1, &"a".repeat(40)).is_ok());
+        assert!(check_oid(1, &"0F".repeat(32)).is_ok());
+        for bad in ["", "main", "--all", &"a".repeat(39), &"g".repeat(40), &format!("{}\n", "a".repeat(39))] {
+            assert!(check_oid(1, bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

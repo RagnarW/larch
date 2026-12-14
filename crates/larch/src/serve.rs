@@ -16,11 +16,12 @@ mod ui {
     include!(concat!(env!("OUT_DIR"), "/ui.rs"));
 }
 
-/// One request: the method, the URL as the client sent it (path and query), and the Host header.
+/// One request: the method, the URL as the client sent it (path and query), and the Host and Origin headers.
 pub(crate) struct Ask<'a> {
     pub method: &'a str,
     pub url: &'a str,
     pub host: Option<&'a str>,
+    pub origin: Option<&'a str>,
 }
 
 /// The body of a reply. The timeline and the UI files are shared, not copied for each request.
@@ -124,19 +125,19 @@ pub fn run(timeline: &Path, port: u16, open: bool) -> Result<(), Error> {
     for request in server.incoming_requests() {
         let timeline = Arc::clone(&timeline);
         std::thread::spawn(move || {
-            let host = host_of(&request);
+            let (host, origin) = (header_of(&request, "Host"), header_of(&request, "Origin"));
             let method = request.method().as_str().to_string();
-            let reply =
-                answer(&Ask { method: &method, url: request.url(), host: host.as_deref() }, &timeline, &embedded);
+            let ask = Ask { method: &method, url: request.url(), host: host.as_deref(), origin: origin.as_deref() };
+            let reply = answer(&ask, &timeline, &embedded);
             send(request, reply);
         });
     }
     Ok(())
 }
 
-/// The Host header of a request.
-pub(crate) fn host_of(request: &tiny_http::Request) -> Option<String> {
-    request.headers().iter().find(|h| h.field.equiv("Host")).map(|h| h.value.as_str().to_string())
+/// A header of a request.
+pub(crate) fn header_of(request: &tiny_http::Request, name: &'static str) -> Option<String> {
+    request.headers().iter().find(|h| h.field.equiv(name)).map(|h| h.value.as_str().to_string())
 }
 
 /// Sends a reply. A 405 names the methods that the path takes.
@@ -173,10 +174,29 @@ pub(crate) fn local_host(host: Option<&str>) -> bool {
     name == "127.0.0.1" || name.eq_ignore_ascii_case("localhost") || name == "::1"
 }
 
+/// True for no Origin header, or the origin of a page on this machine: `http://` and a local host name, with any port.
+/// A form or a script on another site sends the origin of that site, and a sandboxed page sends `null`. The Host header
+/// of such a request can still name this machine.
+pub(crate) fn local_origin(origin: Option<&str>) -> bool {
+    let Some(origin) = origin else { return true };
+    origin.strip_prefix("http://").is_some_and(|host| !host.contains('/') && local_host(Some(host)))
+}
+
+/// A 403 for a request that a page on another site can make (see [`local_host`] and [`local_origin`]).
+pub(crate) fn refuse(host: Option<&str>, origin: Option<&str>) -> Option<Reply> {
+    if !local_host(host) {
+        return Some(Reply::text(403, "not a local host name".into()));
+    }
+    if !local_origin(origin) {
+        return Some(Reply::text(403, "not a local origin".into()));
+    }
+    None
+}
+
 /// The reply for one request.
 fn answer(ask: &Ask, timeline: &Arc<[u8]>, files: &Files) -> Reply {
-    if !local_host(ask.host) {
-        return Reply::text(403, "not a local host name".into());
+    if let Some(reply) = refuse(ask.host, ask.origin) {
+        return reply;
     }
     if !read_only(ask.method) {
         return Reply::wrong_method("GET, HEAD");
@@ -287,7 +307,7 @@ mod tests {
     }
 
     fn ask(method: &str, url: &str, host: Option<&str>) -> Reply {
-        answer(&Ask { method, url, host }, &Arc::from(&b"{\"key\":1}"[..]), &files)
+        answer(&Ask { method, url, host, origin: None }, &Arc::from(&b"{\"key\":1}"[..]), &files)
     }
 
     fn get(url: &str) -> Reply {
@@ -349,6 +369,30 @@ mod tests {
             assert_eq!(ask("GET", "/", Some(host)).status, 403, "{host}");
         }
         assert_eq!(ask("GET", "/", None).status, 200);
+    }
+
+    #[test]
+    fn only_pages_on_this_machine_are_answered() {
+        for origin in ["http://localhost", "http://127.0.0.1:5173", "http://[::1]:7000", "http://LOCALHOST:1"] {
+            assert!(local_origin(Some(origin)), "{origin}");
+        }
+        for origin in [
+            "http://evil.example",
+            "https://localhost",
+            "http://localhost.evil.example",
+            "http://localhost/x",
+            "null",
+            "",
+        ] {
+            assert!(!local_origin(Some(origin)), "{origin}");
+        }
+        assert!(local_origin(None));
+        let reply = answer(
+            &Ask { method: "GET", url: "/", host: Some("localhost"), origin: Some("http://evil.example") },
+            &Arc::from(&b"{}"[..]),
+            &files,
+        );
+        assert_eq!(reply.status, 403);
     }
 
     #[test]

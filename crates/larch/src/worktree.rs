@@ -86,7 +86,9 @@ impl WorkTree {
     pub fn poll(&mut self) -> Result<bool, Error> {
         if !self.dirty {
             // Only changes since the last `add -A` count: the second status column, or files that git does not track.
-            let status = self.git.run_with_index(&self.index, &["status", "--porcelain"])?;
+            // The user's config can hide those (`status.showUntrackedFiles=no`), so ask for them.
+            let status =
+                self.git.run_with_index(&self.index, &["status", "--porcelain", "--untracked-files=normal"])?;
             self.dirty = status.lines().any(|l| l.starts_with("??") || l.as_bytes().get(1).is_some_and(|&c| c != b' '));
         }
         if self.dirty {
@@ -155,29 +157,7 @@ impl WorkTree {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
-    use std::process::Command;
-
-    fn git(dir: &Path, args: &[&str]) -> String {
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args(args)
-            .env("GIT_AUTHOR_NAME", "t")
-            .env("GIT_AUTHOR_EMAIL", "t@t")
-            .env("GIT_COMMITTER_NAME", "t")
-            .env("GIT_COMMITTER_EMAIL", "t@t")
-            .output()
-            .expect("git runs");
-        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
-        String::from_utf8_lossy(&output.stdout).trim().to_string()
-    }
-
-    fn java(dir: &Path, name: &str, body: &str) {
-        let path = dir.join(format!("m/src/main/java/p/{name}.java"));
-        std::fs::create_dir_all(path.parent().expect("a folder")).expect("the folder is made");
-        std::fs::write(path, format!("package p;\npublic class {name} {{ {body} }}\n")).expect("the file is written");
-    }
+    use crate::testing::{git, java};
 
     /// A repository with one commit, and a work tree on it with its files in `state`.
     fn setup(quiet: Duration) -> (tempfile::TempDir, PathBuf, WorkTree, String) {
@@ -221,6 +201,15 @@ mod tests {
             status, "?? m/src/main/java/p/Cache.java\n?? m/src/main/java/p/Index.java",
             "the user's index is the same"
         );
+    }
+
+    #[test]
+    fn a_new_file_counts_when_the_config_hides_new_files() {
+        let (_root, repo, mut work, _head) = setup(Duration::ZERO);
+        git(&repo, &["config", "status.showUntrackedFiles", "no"]);
+        assert!(!work.poll().expect("poll"), "the first poll after a reset");
+        java(&repo, "Cache", "Store store;");
+        assert!(work.poll().expect("poll"), "the new file makes a live snapshot");
     }
 
     #[test]

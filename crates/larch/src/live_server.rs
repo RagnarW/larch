@@ -1,13 +1,15 @@
-//! `larch serve --repo DIR`: the live server. It binds to 127.0.0.1 only and answers only requests whose Host header
-//! names this machine.
+//! `larch serve --repo DIR`: the live server. It binds to 127.0.0.1 only. It answers only requests whose Host header
+//! names this machine and whose Origin header, if there is one, is a page on this machine.
 //!
 //! ```text
 //! GET  /api/timeline     the timeline now
 //! GET  /api/status       the key, auto-refresh, stale, indexing, the last check on GitHub, the sync state, ticks
-//! GET  /api/events       server-sent events: status, updated (the data changed), stale (GitHub changed)
+//! GET  /api/events       server-sent events: status, updated (the data changed), stale (GitHub changed). HEAD
+//!                        gives the head of the stream only.
 //! POST /api/refresh      build everything again now
 //! POST /api/autorefresh  body `true` or `false`: build again when GitHub changes, or only mark the data stale
-//! POST /api/snapshot     keep the working tree now as a snapshot (the button on the page, or a hook)
+//! POST /api/snapshot     keep the working tree now as a snapshot (the button on the page, or a hook). A tick runs
+//!                        first, so that the snapshot belongs to the HEAD of now.
 //! GET  /*                the UI
 //! ```
 //!
@@ -19,7 +21,7 @@ use crate::clock;
 use crate::git::Git;
 use crate::live::{self, Live, Options, Remote};
 use crate::serve::{
-    Body, Reply, embedded, file, host_of, local_host, open_browser, path_of, read_only, send, ui_build, warn_without_ui,
+    Body, Reply, embedded, file, header_of, open_browser, path_of, read_only, refuse, send, ui_build, warn_without_ui,
 };
 use crate::server_file::ServerFile;
 use larch_core::{Cache, Error, NoCache};
@@ -47,12 +49,15 @@ enum Command {
 
 #[derive(Default)]
 struct State {
-    timeline: Option<Arc<[u8]>>,
+    /// Set before the server answers requests: the first build is done then.
+    timeline: Arc<[u8]>,
     key: Value,
     sync: Value,
     auto_refresh: bool,
     stale: bool,
     indexing: bool,
+    /// A refresh waits for the thread that owns the live state. One is enough.
+    refresh_queued: bool,
     last_check: String,
     problem: Option<String>,
     ticks: u64,
@@ -114,11 +119,24 @@ impl Shared {
         let key = serde_json::to_value(&data.key)?;
         let sync = serde_json::to_value(&data.sync)?;
         let mut s = self.state();
-        s.timeline = Some(timeline);
+        s.timeline = timeline;
         s.key = key;
         s.sync = sync;
         s.remote = live.remote();
         Ok(())
+    }
+
+    /// Asks for a build of everything, unless one runs or waits already.
+    fn queue_refresh(&self) {
+        let queue = {
+            let mut s = self.state();
+            let queue = !s.indexing && !s.refresh_queued;
+            s.refresh_queued |= queue;
+            queue
+        };
+        if queue {
+            let _ = self.commands.send(Command::Refresh);
+        }
     }
 
     /// Tells the pages that the data changed: the key, then the status.
@@ -224,6 +242,8 @@ fn work(live: &mut Live, shared: &Shared, commands: Receiver<Command>, tick: Dur
         match commands.recv_timeout(next.saturating_duration_since(Instant::now())) {
             Ok(Command::Refresh) => rebuild(live, shared),
             Ok(Command::Snapshot(reply)) => {
+                // First the checkout now: after a commit or a switch, the snapshot belongs to the new HEAD.
+                check_work_tree(live, shared);
                 let result = live.keep_snapshot().map_err(|e| e.to_string());
                 if result == Ok(true) {
                     publish_or_report(live, shared);
@@ -258,8 +278,13 @@ fn check_work_tree(live: &mut Live, shared: &Shared) {
         }
         Ok(false) => {}
         Err(e) => {
-            println!("local update failed: {e}");
-            shared.state().problem = Some(e.to_string());
+            // The next tick tries again: print the same failure once.
+            let problem = Some(e.to_string());
+            let mut s = shared.state();
+            if s.problem != problem {
+                println!("local update failed: {e}");
+                s.problem = problem;
+            }
         }
     }
 }
@@ -273,7 +298,11 @@ fn publish_or_report(live: &Live, shared: &Shared) {
 
 /// Builds everything again. The page shows "Indexing…" while it runs.
 fn rebuild(live: &mut Live, shared: &Shared) {
-    shared.state().indexing = true;
+    {
+        let mut s = shared.state();
+        s.indexing = true;
+        s.refresh_queued = false;
+    }
     shared.broadcast_status();
     match live.rebuild().and_then(|()| shared.publish(live)) {
         Ok(()) => {
@@ -305,7 +334,7 @@ fn check_github(shared: &Shared, interval: Duration) {
                     let mut s = shared.state();
                     s.last_check = clock::iso(std::time::SystemTime::now(), true);
                     s.problem = None;
-                    let refresh = changed && s.auto_refresh && !s.indexing;
+                    let refresh = changed && s.auto_refresh;
                     let stale = changed && !s.auto_refresh && !s.stale;
                     if stale {
                         s.stale = true;
@@ -313,7 +342,7 @@ fn check_github(shared: &Shared, interval: Duration) {
                     (refresh, stale)
                 };
                 if refresh {
-                    let _ = shared.commands.send(Command::Refresh);
+                    shared.queue_refresh();
                 }
                 if stale {
                     let status = shared.status();
@@ -328,9 +357,8 @@ fn check_github(shared: &Shared, interval: Duration) {
 }
 
 fn handle(mut request: tiny_http::Request, shared: &Shared) {
-    let host = host_of(&request);
-    if !local_host(host.as_deref()) {
-        return send(request, Reply::text(403, "not a local host name".into()));
+    if let Some(reply) = refuse(header_of(&request, "Host").as_deref(), header_of(&request, "Origin").as_deref()) {
+        return send(request, reply);
     }
     let method = request.method().as_str().to_string();
     let path = match path_of(request.url()) {
@@ -340,17 +368,18 @@ fn handle(mut request: tiny_http::Request, shared: &Shared) {
     let get = read_only(&method);
     let post = method == "POST";
     let reply = match path.as_str() {
-        "/api/events" if get => return events(request, shared),
-        "/api/timeline" if get => match shared.state().timeline.clone() {
-            Some(timeline) => Reply::json(200, Body::Shared(timeline)),
-            None => Reply::text(503, "the first build runs".into()),
+        "/api/events" if method == "GET" => return events(request, shared),
+        // The head of a stream only: a stream does not end.
+        "/api/events" if get => Reply {
+            content_type: "text/event-stream",
+            cache_control: Some("no-cache"),
+            ..Reply::text(200, String::new())
         },
+        "/api/timeline" if get => Reply::json(200, Body::Shared(shared.state().timeline.clone())),
         "/api/status" if get => Reply::json(200, Body::Text(shared.status().to_string())),
         "/api/events" | "/api/timeline" | "/api/status" => Reply::wrong_method("GET, HEAD"),
         "/api/refresh" if post => {
-            if !shared.state().indexing {
-                let _ = shared.commands.send(Command::Refresh);
-            }
+            shared.queue_refresh();
             Reply::json(202, Body::Text(shared.status().to_string()))
         }
         "/api/autorefresh" if post => {
@@ -387,8 +416,9 @@ fn handle(mut request: tiny_http::Request, shared: &Shared) {
 /// An event stream: the status first, then each event, and a comment every 15 s so that the connection stays open.
 fn events(request: tiny_http::Request, shared: &Shared) {
     let (client, messages) = mpsc::channel::<String>();
-    let first = format!("event: status\ndata: {}\n\n", shared.status());
+    // Join first, then read the status: an event between the two waits in the channel, and is not lost.
     shared.clients.lock().unwrap_or_else(|e| e.into_inner()).push(client);
+    let first = format!("event: status\ndata: {}\n\n", shared.status());
     let mut out = request.into_writer();
     let head =
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
