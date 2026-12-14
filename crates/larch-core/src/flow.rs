@@ -7,7 +7,7 @@
 
 use crate::timeline::History;
 use crate::{Error, Snapshot, Type};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::rc::Rc;
 
@@ -22,64 +22,69 @@ const HANDOFF_KINDS: [&str; 7] = ["direct", "timer", "commit", "network", "liste
 /// The default history window: this many months before its end.
 pub const WINDOW_MONTHS: u32 = 6;
 
+/// A missing field and a field that is `null` both give the default value: an empty text or list, 0, false.
+fn or_default<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> Result<T, D::Error> {
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
 /// One flow, as in its file. The timeline carries it as it is.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Flow {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub title: String,
     /// The commit at which the flow was last checked against the code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checked_at: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub paths: Vec<FlowPath>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub lanes: Vec<Lane>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub steps: Vec<Step>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub handoffs: Vec<Handoff>,
 }
 
 /// A path through the flow. The default path is drawn; another path swaps in the variants of its steps.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FlowPath {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub label: String,
-    #[serde(default, rename = "default")]
+    #[serde(default, rename = "default", deserialize_with = "or_default")]
     pub is_default: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Lane {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub kind: String,
 }
 
 /// `when` is set on decisions only. `variants` is keyed by path id.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Step {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub number: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub title: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub lane: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anchors: Option<Vec<Anchor>>,
@@ -89,9 +94,9 @@ pub struct Step {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Anchor {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub fqn: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub role: String,
 }
 
@@ -108,11 +113,11 @@ pub struct Variant {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Handoff {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub from: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub to: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_default")]
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub carries: Option<String>,
@@ -442,6 +447,16 @@ mod tests {
         assert_eq!(json["steps"][1]["when"], "startup");
         assert!(json["steps"][0].get("when").is_none(), "no when on a step");
         assert!(json["steps"][1].get("variants").is_none());
+    }
+
+    #[test]
+    fn null_reads_as_the_default_value() {
+        let f = flow(
+            r#"{"id": "f", "title": null, "paths": null, "lanes": [], "handoffs": null,
+                "steps": [{"id": "a", "number": null, "description": null, "anchors": [{"fqn": "p.A", "role": null}]}]}"#,
+        );
+        assert_eq!((f.title.as_str(), f.paths.len(), f.steps[0].number), ("", 0, 0));
+        assert_eq!(f.steps[0].all_anchors()[0].role, "");
     }
 
     #[test]

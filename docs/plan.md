@@ -505,8 +505,13 @@ larch index ... [--flows DIR]
 The format, the check and the `flows` section are in [flows.md](flows.md).
 
 - Flow files are in `<working tree>/.larch/flows/`. `index` reads them from there, or from `--flows DIR`. Live mode
-  reads them again at each update of the timeline, so an edit of a flow shows at the next change of the working tree
-  or at a refresh.
+  reads them again at each update of the timeline: an edit of a flow shows at the next change of a Java file, the
+  next commit or branch switch, or a refresh. An edit of a flow file alone does not start an update.
+- The history of a step comes from `git log` on the files of its anchors. Git gives paths outside ASCII as they are
+  (`core.quotePath=false` on all git calls), so they match the paths of the analyser.
+- Live mode asks for the same logs at each update. The history keeps each log whose range names commits only by SHA
+  (the window ends at the base of the timeline), and the commit times. A range with a branch name is read again.
+  With no flow files, there is no call to git for flows.
 - The core (`larch-core/src/flow.rs`) reads the flow format, checks it, and builds the section. The history of the
   files comes through the `History` trait (`log`, `has_commit`, `commit_time`), so the core still does no I/O.
 - The section is built after the edge intervals, from the kept graphs. An anchor that only a flow names gets a type
@@ -516,11 +521,15 @@ The format, the check and the `flows` section are in [flows.md](flows.md).
 
 ### Tests
 
-- Unit tests: a good flow, each problem with its text, the size limits, the parse of the log (added files, renames),
-  and six months back (the end of a month, a leap year).
+- Unit tests: a good flow, each problem with its text, the size limits, `null` fields, the parse of the log (added
+  files, renames), six months back (the end of a month, a leap year), the flow files in file name order, and the
+  logs that the history keeps (a branch that moves is read again).
 - The `shop` golden of step 2b now has its flow (`tests/timeline/shop.flows/`), with a variant and drift. The
   compare maps the anchors to FQNs by position, and the touched steps by selection.
 - `crates/larch/tests/flow.rs`: `flow check` on the `shop` flow (the counts), on a bad copy (each problem, and a
-  `checkedAt` that is not a commit), and at a commit that does not exist.
+  `checkedAt` that is not a commit), and at a commit that does not exist. A second test indexes a repository with
+  commits at fixed dates: the default window leaves out an old commit, a window in the stack file takes it in, `new`
+  is only for a step whose own file is added, the file of an anchor is its file at the base (the pull request moves
+  it), a path outside ASCII has its history, and a `checkedAt` that is not a commit gives no drift.
 - `crates/larch/tests/live.rs`: a flow in the working tree is on the live timeline, with its history, drift, anchors
-  and touched steps; a file that is not a flow gives a warning.
+  and touched steps; a file that is not a flow gives a warning; an edit of the flow shows at the next update.

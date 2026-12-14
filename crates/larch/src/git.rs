@@ -15,9 +15,11 @@ impl Git {
         Self { repo: repo.to_path_buf() }
     }
 
+    /// Git in the repository. Paths come out as they are: git quotes a path outside ASCII by default, and such a path
+    /// would not match the path of the same file in other output.
     fn command(&self) -> Command {
         let mut command = Command::new("git");
-        command.arg("-C").arg(&self.repo);
+        command.arg("-C").arg(&self.repo).args(["-c", "core.quotePath=false"]);
         command
     }
 

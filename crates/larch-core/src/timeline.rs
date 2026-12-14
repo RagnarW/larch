@@ -628,8 +628,8 @@ impl Timeline {
         let mut warnings = self.remote_warnings.clone();
         warnings.extend(self.local_warnings.iter().cloned());
         let flows = match &self.flows {
-            None => Vec::new(),
-            Some(f) => {
+            // No flow files: no window either, so no call to git.
+            Some(f) if !f.files.is_empty() => {
                 let window = match &f.window {
                     Some(w) => w.clone(),
                     None => Window {
@@ -646,6 +646,7 @@ impl Timeline {
                 let b = &mut self.b;
                 flow::section(history, &f.files, &window, &kept, &touched, &mut |t| b.type_id(t), &mut warnings)?
             }
+            _ => Vec::new(),
         };
         Ok(Data {
             format_version: FORMAT_VERSION,

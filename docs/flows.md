@@ -9,7 +9,8 @@ Larch reads flow files and never writes them. You write them by hand, or an agen
 ## Where flow files are
 
 One JSON file for each flow, in `<working tree>/.larch/flows/`. `larch index --flows DIR` reads another folder.
-A file that is not a flow gives a warning on the timeline; the other flows still show.
+A file that is not a flow gives a warning on the timeline; the other flows still show. A field that is missing or
+`null` gets the default value (an empty text or list, 0, false).
 
 ## Size limit
 
@@ -140,8 +141,9 @@ file after each change. After a new check of the flow against the code, move `ch
   - `history`: the commits on the files of the primary anchors in the history window, newest first: the SHA
     (10 characters), the commit date, the subject, and `new` (the commit added one of the files). The file of an
     anchor is its file at the first kept position where it is a type.
-  - `drift`: how many of these commits come after `checkedAt`, up to the end of the window. No `drift` when
-    `checkedAt` is not a commit of the repository.
+  - `drift`: how many commits on the same files come after `checkedAt`, up to the end of the window. The start of
+    the window does not limit them: when `checkedAt` is older than the window, the drift can be larger than the
+    history. No `drift` when `checkedAt` is not a commit of the repository.
 - `touched`: selection id → the ids of the steps whose anchors (primary or secondary, with variants) the selection
   touches, in flow order. A selection that touches no step has no key.
 

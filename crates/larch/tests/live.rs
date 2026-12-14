@@ -178,9 +178,11 @@ fn the_live_timeline_follows_edits_snapshots_and_commits() {
     assert!(first.contains("text/event-stream"), "{first}");
     assert!(first.contains("event: status\ndata: {"), "{first}");
 
-    // An edit shows as the live step.
+    // An edit shows as the live step. The flows are read again at each update.
+    write(&work, ".larch/flows/cache.json", &cache_flow(&base).replace("Read through the cache", "Read again"));
     java(&work, "Index", "Store store;");
     let t = until("the edit", || Some(json(port, "/api/timeline")).filter(|t| has_type(t, "p.Index")));
+    assert_eq!(t["flows"][0]["flow"]["title"], "Read again");
     assert_eq!(kinds(&t), "base,local,live");
     until("the event of the edit", || Some(next_event()).filter(|e| e.starts_with("event: updated")));
 

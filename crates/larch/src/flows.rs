@@ -71,3 +71,22 @@ pub fn check(repo: &Path, file: &Path, at: &str, cache: &dyn Cache) -> Result<Ex
     );
     Ok(ExitCode::SUCCESS)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_json_files_come_in_file_name_order() {
+        let dir = tempfile::tempdir().expect("a temp folder");
+        for name in ["b.json", "a.json", "notes.txt"] {
+            std::fs::write(dir.path().join(name), r#"{"id": "x"}"#).expect("a file");
+        }
+        std::fs::write(dir.path().join("c.json"), "{").expect("a file");
+        let files = read(dir.path());
+        let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["a.json", "b.json", "c.json"]);
+        assert!(files[0].1.is_ok() && files[2].1.is_err());
+        assert!(read(&dir.path().join("none")).is_empty());
+    }
+}
