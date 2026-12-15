@@ -1,0 +1,12 @@
+{
+  "name": "larch",
+  "owner": { "name": "larch" },
+  "description": "The Larch plugin for Claude Code.",
+  "plugins": [
+    {
+      "name": "larch",
+      "source": "./plugin",
+      "description": "Plan an architecture change as a Larch proposal, and keep the plan and the code in step."
+    }
+  ]
+}

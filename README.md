@@ -30,6 +30,57 @@ Status: early. These commands work:
 
 The plan is in [docs/plan.md](docs/plan.md).
 
+## Install
+
+You need Rust (the build only) and Node.js 22 or later. Build once, and again after each pull:
+
+```sh
+(cd ui && npm ci && npm run build)   # the UI, which the binary embeds
+cargo build --release                # target/release/larch
+```
+
+Put the binary on your PATH. It is one file with no other files to find, so a symlink or a copy works:
+
+```sh
+ln -s "$PWD/target/release/larch" ~/.local/bin/larch
+```
+
+Then use it in any clone of a Java repository. `--repo` is the current directory when you do not give it:
+
+```sh
+cd ~/code/my-repo
+larch serve            # opens the map on a free port
+larch proposal guide
+```
+
+There is one server for each working tree, as an IDE has one window for each project. `serve` records its port in
+`.git/larch/server.json`. When a server already runs for the working tree, `serve` opens its page and exits.
+
+The Claude Code plugin gives Claude the proposal skill in every repository. In Claude Code:
+
+```
+/plugin marketplace add /path/to/larch
+/plugin install larch@larch
+```
+
+The skill tells Claude to run `larch proposal guide`, which holds the working rules, the format and the commands.
+After a change to the skill, run `/plugin marketplace update larch`.
+
+### Snapshots at the end of each Claude Code turn (optional)
+
+The tool follows the working tree for any editor. To also keep a snapshot when Claude Code ends a turn, add a `Stop`
+hook in the repository you work in (`.claude/settings.local.json`). `larch snapshot` finds the server of the working
+tree, and does nothing when no server runs:
+
+```json
+{
+  "hooks": {
+    "Stop": [{ "hooks": [{ "type": "command",
+      "command": "larch snapshot >/dev/null 2>&1 || true" }] }]
+  }
+}
+```
+
 ## Build and test
 
 The binary embeds the UI, so build the UI first (Node.js 22 or later):

@@ -16,7 +16,7 @@ Larch shows the changes of a branch or a stack of pull requests as an architectu
      `larch flow check`, and the `flows` section of the timeline. Done.
    - 4d. **Proposals**: a planned architecture change, kept in versions, and compared with the code. The
      `proposal` commands, the `proposal` and `proposals` sections, and plan views. Done.
-   - 4e. The launcher and the plugin for coding agents.
+   - 4e. **The install and the plugin** for coding agents. Done.
 5. The incremental model: a graph that updates in place, and delta events to the UI.
 
 Each step ends when its tests pass. The tests come before the code.
@@ -592,3 +592,20 @@ The format, the compare and the commands are in [proposals.md](proposals.md); th
   file in the proposal folder is no proposal. Unit tests: edges that follow a move and go with a removal or an
   unedge, a move that is done only when the old type is gone, the order of the edges, `agreed: 0`, the ties of the
   list, the kinds of notes, and the stamps (the change time, the bytes).
+
+## Step 4e: the install and the plugin
+
+Larch is one binary that embeds the UI, so it needs no launcher script: a symlink or a copy on the PATH is the whole
+install (README, "Install"). The binary finds nothing else on disk.
+
+- The plugin for Claude Code is in `plugin/` (the manifest `plugin/.claude-plugin/plugin.json` and the skill
+  `plugin/skills/larch-proposal/SKILL.md`). The marketplace is `.claude-plugin/marketplace.json`, with the one plugin
+  `larch` and the source `./plugin`.
+- The skill is thin. It sends the agent to `larch proposal guide`, which holds the rules, and it states two rules that
+  hold always: never edit the proposal files by hand, and run `proposal agree` only when the user says so. Change the
+  guide, not the skill.
+- The README has the optional `Stop` hook that runs `larch snapshot` at the end of each turn.
+- Test (`test/contract/plugin.test.mjs`, in the contract tests): the binary runs `proposal guide` through a symlink on
+  the PATH from another folder; the marketplace and the manifest are well formed and agree on the name; the skill has
+  a front matter, names the guide command, the proposal folder and `proposal agree`, and stays under 40 lines; the
+  plugin folder holds no other file.
