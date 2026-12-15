@@ -21,7 +21,9 @@ Larch shows the changes of a branch or a stack of pull requests as an architectu
    change detection and the wait for a tick took two thirds of 6 s, the resolve of the whole tree one sixth, and the
    payload (0.5 MB) almost nothing.
    - 5a. **Change detection** through the file system monitor of git, and staging of the changed paths only. Done.
-   - 5b. A graph that updates in place, from the changed files.
+   - 5b. **Cheaper updates**: git answers about a commit are kept, so an update asks about the new commit only. Done.
+     The graph that updates in place (resolve of the changed files only) waits: the trace shows that it saves 0.15 s
+     of a 1.5 s update.
    - 5c. Delta events to the UI, only if the UI time or a large stack needs them.
 
 Each step ends when its tests pass. The tests come before the code.
@@ -654,3 +656,26 @@ running after `serve` ends (git stops it when the repository goes away).
 - Measured on a clone of a 21,000-file repository with 15 local commits (one edit of a Java file, from the write to a
   new `/api/timeline`): 6 s before, 3 s with the flags and the 500 ms tick, **1.4–2.2 s** with the staged paths. The
   rest is the resolve (`update_local`, 1.0 s) and the page (0.4 s): step 5b.
+
+## Step 5b: cheaper updates
+
+The trace of one edit on a tree of 32,000 files with 15 local commits (1.0 s in the server): the graph of the new
+snapshot 240 ms (list files 80, facts of the blobs 30, resolve 150); about 300 ms of `git rev-list --parents` for each
+local commit, on every update; renames, parents and the push of the position 120 ms; selections 85 ms; the rest of
+`data()` 120 ms.
+
+- `Git` keeps the answers to questions about commits that it asks by full SHA (`run_by_sha`): parents, message,
+  merge base, first-parent count, messages and chain, changed Java files, renames, ahead and behind, tree, commit
+  time. A commit never changes, so the answer stays. A question that names a branch or `HEAD` is asked each time. At
+  most 4,096 answers are kept; past that the list starts again.
+- Test: `an_update_of_the_working_tree_starts_no_git_process_for_each_local_commit` (`live.rs`) counts the git
+  processes of one update (a thread-local counter): 14 for 2 local commits and for 12 (it was 21 and 31). Unit tests
+  in `git.rs`: each question is asked once, a question with a name is asked each time, and the limit. Four changes to
+  the code fail them.
+- Measured on the same clone (a live update, from the file write to a new `/api/timeline`): 2.0 s before, **1.5 s**
+  now (the first edit after a start takes 2.3 s: the caches are empty). The page needs 0.4 s more.
+- Not done: the graph in place. Of the 240 ms for the snapshot, the resolve is 150 ms; listing the files and the
+  facts lookup are 110 ms. An incremental resolve has to find the files whose names resolve to another type after a
+  change (same package, wildcard imports, supertypes), and it needs an equivalence test against a full resolve.
+  The gain is 0.15 s of 1.5 s. Next: the 0.4 s of the page, then the rest of `data()`.
+

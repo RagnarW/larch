@@ -694,4 +694,45 @@ mod tests {
         let kept = &live.work.kept()[0];
         assert_eq!(git(&repo, &["rev-parse", &format!("{}^", kept.sha)]), head, "its parent is the new HEAD");
     }
+
+    /// `setup`, with `n` commits that are not pushed.
+    fn setup_with_commits(n: usize) -> (tempfile::TempDir, PathBuf, Live<'static>) {
+        let root = tempfile::tempdir().expect("a temp folder");
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo).expect("the repo folder");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        java(&repo, "Store", "");
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "Base"]);
+        git(&repo, &["switch", "-q", "-c", "feat/a"]);
+        for i in 0..n {
+            commit(&repo, &format!("C{i}"));
+        }
+        let options =
+            Options { pr: None, base: Some("main".into()), local: true, quiet: Duration::ZERO, proposals: None };
+        let mut live = Live::new(&repo, &NoCache, options).expect("the live state");
+        live.rebuild().expect("the first build");
+        (root, repo, live)
+    }
+
+    /// The git processes that one update of the working tree starts, after one update that warmed the caches.
+    fn processes_of_an_edit(n: usize) -> usize {
+        let (_root, repo, mut live) = setup_with_commits(n);
+        java(&repo, "Edit", "int a;");
+        assert!(live.tick().expect("tick"), "the first edit shows");
+        java(&repo, "Edit", "int a; int b;");
+        let before = crate::git::started();
+        assert!(live.tick().expect("tick"), "the second edit shows");
+        crate::git::started() - before
+    }
+
+    /// Git answers for a commit never change, so an update asks about the new commit only: the number of processes
+    /// does not grow with the number of commits that are not pushed.
+    #[test]
+    fn an_update_of_the_working_tree_starts_no_git_process_for_each_local_commit() {
+        let few = processes_of_an_edit(2);
+        let many = processes_of_an_edit(12);
+        assert_eq!(many, few, "2 local commits: {few} processes, 12 local commits: {many}");
+        assert!(few <= 16, "an update starts {few} git processes");
+    }
 }

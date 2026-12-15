@@ -6,20 +6,48 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+thread_local! {
+    /// The git processes that this thread started: a test counts them, to see that an update does not start one for
+    /// each commit.
+    static STARTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The number of git processes that the current thread started through [`Git`].
+#[cfg(test)]
+pub fn started() -> usize {
+    STARTED.with(|n| n.get())
+}
+
 pub struct Git {
     repo: PathBuf,
     /// The git folder of the working tree, asked once: the tick reads files in it, and each question is a process.
     dir: std::sync::OnceLock<PathBuf>,
+    /// The answers of git for questions about commits by their SHA: a commit never changes, so the answer stays.
+    answers: std::sync::Mutex<HashMap<String, String>>,
+    /// At most this many answers are kept. Past it the list starts again.
+    max_answers: usize,
+}
+
+const MAX_ANSWERS: usize = 4096;
+
+fn is_sha(s: &str) -> bool {
+    matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 impl Git {
     pub fn new(repo: &Path) -> Self {
-        Self { repo: repo.to_path_buf(), dir: std::sync::OnceLock::new() }
+        Self {
+            repo: repo.to_path_buf(),
+            dir: std::sync::OnceLock::new(),
+            answers: Default::default(),
+            max_answers: MAX_ANSWERS,
+        }
     }
 
     /// Git in the repository. Paths come out as they are: git quotes a path outside ASCII by default, and such a path
     /// would not match the path of the same file in other output.
     fn command(&self) -> Command {
+        STARTED.with(|n| n.set(n.get() + 1));
         let mut command = Command::new("git");
         command.arg("-C").arg(&self.repo).args(["-c", "core.quotePath=false"]);
         command
@@ -119,14 +147,16 @@ impl Git {
 
     /// The number of commits on the first-parent chain from `from` (not included) to `to`.
     pub fn first_parent_count(&self, from: &str, to: &str) -> Result<usize, Error> {
-        Ok(self.run(&["rev-list", "--first-parent", "--count", &format!("{from}..{to}")])?.trim().parse()?)
+        let range = format!("{from}..{to}");
+        Ok(self.run_by_sha(&["rev-list", "--first-parent", "--count", &range], &[from, to])?.trim().parse()?)
     }
 
     /// The SHA, subject and body of each commit on the first-parent chain from `from` (not included) to `to`, oldest
     /// first. One git call.
     pub fn first_parent_messages(&self, from: &str, to: &str) -> Result<Vec<(String, String, String)>, Error> {
-        let out =
-            self.run(&["log", "--first-parent", "--reverse", "--format=%H%x00%s%x00%b%x01", &format!("{from}..{to}")])?;
+        let range = format!("{from}..{to}");
+        let out = self
+            .run_by_sha(&["log", "--first-parent", "--reverse", "--format=%H%x00%s%x00%b%x01", &range], &[from, to])?;
         Ok(out
             .split('\u{1}')
             .filter_map(|record| {
@@ -139,7 +169,8 @@ impl Git {
 
     /// [commits only in `a`, commits only in `b`].
     pub fn ahead_behind(&self, a: &str, b: &str) -> Result<(usize, usize), Error> {
-        let out = self.run(&["rev-list", "--left-right", "--count", &format!("{a}...{b}")])?;
+        let range = format!("{a}...{b}");
+        let out = self.run_by_sha(&["rev-list", "--left-right", "--count", &range], &[a, b])?;
         let mut counts = out.split_whitespace().map(str::parse::<usize>);
         match (counts.next(), counts.next()) {
             (Some(Ok(left)), Some(Ok(right))) => Ok((left, right)),
@@ -149,7 +180,8 @@ impl Git {
 
     /// The tree of a commit.
     pub fn tree(&self, commit: &str) -> Result<String, Error> {
-        Ok(self.run(&["rev-parse", &format!("{commit}^{{tree}}")])?.trim().to_string())
+        let spec = format!("{commit}^{{tree}}");
+        Ok(self.run_by_sha(&["rev-parse", &spec], &[commit])?.trim().to_string())
     }
 
     /// True when the Java files of two trees are the same.
@@ -159,7 +191,10 @@ impl Git {
 
     /// The changed Java files between two commits, one on each line: the status letter, then the path.
     pub fn changed_java(&self, from: &str, to: &str) -> Result<String, Error> {
-        Ok(self.run(&["diff", "--name-status", from, to, "--", "*.java"])?.trim().replace('\t', " "))
+        Ok(self
+            .run_by_sha(&["diff", "--name-status", from, to, "--", "*.java"], &[from, to])?
+            .trim()
+            .replace('\t', " "))
     }
 
     /// `git log` with the commits that changed `files`, for the log arguments `range`, newest first: for each commit a
@@ -208,7 +243,7 @@ impl Git {
 
     /// The commit time of a commit, as an ISO time with its offset.
     pub fn commit_time(&self, commit: &str) -> Result<String, Error> {
-        Ok(self.run(&["log", "-1", "--format=%cI", commit, "--"])?.trim().to_string())
+        Ok(self.run_by_sha(&["log", "-1", "--format=%cI", commit, "--"], &[commit])?.trim().to_string())
     }
 
     /// Runs git with another index file, so that the user's index is never changed. It uses the file system monitor and
@@ -263,8 +298,27 @@ impl Git {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
+    /// Like [`Git::run`], for a question about the commits `shas` that `args` name. The answer is kept when every one
+    /// is a full SHA (a branch name or `HEAD` can move, so a question that names one is asked each time).
+    fn run_by_sha(&self, args: &[&str], shas: &[&str]) -> Result<String, Error> {
+        if !shas.iter().all(|s| is_sha(s)) {
+            return self.run(args);
+        }
+        let key = args.join("\0");
+        if let Some(answer) = self.answers.lock().expect("the answers are not poisoned").get(&key) {
+            return Ok(answer.clone());
+        }
+        let answer = self.run(args)?;
+        let mut answers = self.answers.lock().expect("the answers are not poisoned");
+        if answers.len() >= self.max_answers {
+            answers.clear();
+        }
+        answers.insert(key, answer.clone());
+        Ok(answer)
+    }
+
     pub fn merge_base(&self, a: &str, b: &str) -> Result<String, Error> {
-        Ok(self.run(&["merge-base", a, b])?.trim().to_string())
+        Ok(self.run_by_sha(&["merge-base", a, b], &[a, b])?.trim().to_string())
     }
 
     /// Exit 0: an ancestor; exit 1: not one; else an error, for example an unknown commit.
@@ -282,18 +336,19 @@ impl Git {
 
     /// The commits on the first-parent chain from `from` (not included) to `to` (included), oldest first.
     pub fn first_parent_chain(&self, from: &str, to: &str) -> Result<Vec<String>, Error> {
-        let out = self.run(&["rev-list", "--first-parent", "--reverse", &format!("{from}..{to}")])?;
+        let range = format!("{from}..{to}");
+        let out = self.run_by_sha(&["rev-list", "--first-parent", "--reverse", &range], &[from, to])?;
         Ok(out.lines().filter(|l| !l.is_empty()).map(str::to_string).collect())
     }
 
     pub fn parents(&self, commit: &str) -> Result<Vec<String>, Error> {
-        let out = self.run(&["rev-list", "--parents", "-n", "1", commit])?;
+        let out = self.run_by_sha(&["rev-list", "--parents", "-n", "1", commit], &[commit])?;
         Ok(out.split_whitespace().skip(1).map(str::to_string).collect())
     }
 
     /// The subject and the body of a commit message, each without white space at the ends.
     pub fn message(&self, commit: &str) -> Result<(String, String), Error> {
-        let out = self.run(&["log", "-1", "--format=%s%x00%b", commit])?;
+        let out = self.run_by_sha(&["log", "-1", "--format=%s%x00%b", commit], &[commit])?;
         let (subject, body) = out.split_once('\0').unwrap_or((&out, ""));
         Ok((subject.trim().to_string(), body.trim().to_string()))
     }
@@ -318,20 +373,12 @@ impl Git {
 
     /// The Java files that git sees as renamed between two commits (`git diff -M`): old path → new path.
     pub fn renames(&self, from: &str, to: &str) -> Result<BTreeMap<String, String>, Error> {
-        let output = self
-            .command()
-            .args(["diff", "-M", "--name-status", "--diff-filter=R", "-z", from, to, "--", "*.java"])
-            .output()?;
-        if !output.status.success() {
-            return Err(format!("git diff failed: {}", String::from_utf8_lossy(&output.stderr).trim()).into());
-        }
+        let output = self.run_by_sha(
+            &["diff", "-M", "--name-status", "--diff-filter=R", "-z", from, to, "--", "*.java"],
+            &[from, to],
+        )?;
         // "R<score>" NUL old NUL new NUL, for each rename.
-        let fields: Vec<String> = output
-            .stdout
-            .split(|&b| b == 0)
-            .filter(|f| !f.is_empty())
-            .map(|f| String::from_utf8_lossy(f).into_owned())
-            .collect();
+        let fields: Vec<String> = output.split('\0').filter(|f| !f.is_empty()).map(str::to_string).collect();
         Ok(fields
             .as_chunks::<3>()
             .0
@@ -376,5 +423,99 @@ impl BlobSource for Git {
         writer.join().expect("the writer thread does not panic")?;
         child.wait()?;
         Ok(blobs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{git, java};
+
+    fn repo() -> (tempfile::TempDir, PathBuf) {
+        let root = tempfile::tempdir().expect("a temp folder");
+        let repo = root.path().join("repo");
+        std::fs::create_dir(&repo).expect("the repo folder");
+        git(&repo, &["init", "-q", "-b", "main"]);
+        java(&repo, "A", "");
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "A"]);
+        (root, repo)
+    }
+
+    /// The processes that `f` starts.
+    fn processes<T>(f: impl FnOnce() -> T) -> (T, usize) {
+        let before = started();
+        let value = f();
+        (value, started() - before)
+    }
+
+    #[test]
+    fn a_question_about_commits_by_sha_is_asked_once() {
+        let (_root, repo) = repo();
+        let first = git(&repo, &["rev-parse", "HEAD"]);
+        java(&repo, "B", "");
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "B message\n\nbody"]);
+        let second = git(&repo, &["rev-parse", "HEAD"]);
+        let g = Git::new(&repo);
+        let (parents, asked) = processes(|| g.parents(&second).expect("parents"));
+        assert_eq!((parents.clone(), asked), (vec![first.clone()], 1));
+        assert_eq!(processes(|| g.parents(&second).expect("parents")), (parents, 0), "the second time: no process");
+        let (message, asked) = processes(|| g.message(&second).expect("message"));
+        assert_eq!((message.0.as_str(), asked), ("B message", 1));
+        assert_eq!(processes(|| g.message(&second).expect("message")).1, 0);
+        assert_eq!(processes(|| g.merge_base(&first, &second).expect("merge base")).1, 1);
+        assert_eq!(processes(|| g.merge_base(&first, &second).expect("merge base")).1, 0);
+        assert_eq!(processes(|| g.first_parent_count(&first, &second).expect("count")), (1, 1));
+        assert_eq!(processes(|| g.first_parent_count(&first, &second).expect("count")), (1, 0));
+        assert_eq!(processes(|| g.first_parent_messages(&first, &second).expect("log")).1, 1);
+        assert_eq!(processes(|| g.first_parent_messages(&first, &second).expect("log")).1, 0);
+        assert_eq!(processes(|| g.changed_java(&first, &second).expect("changed")).1, 1);
+        assert_eq!(processes(|| g.changed_java(&first, &second).expect("changed")).1, 0);
+        assert_eq!(processes(|| g.renames(&first, &second).expect("renames")).1, 1);
+        assert_eq!(processes(|| g.renames(&first, &second).expect("renames")).1, 0);
+        assert_eq!(processes(|| g.first_parent_chain(&first, &second).expect("chain")).1, 1);
+        assert_eq!(processes(|| g.first_parent_chain(&first, &second).expect("chain")).1, 0);
+        assert_eq!(processes(|| g.ahead_behind(&first, &second).expect("ahead")).1, 1);
+        assert_eq!(processes(|| g.ahead_behind(&first, &second).expect("ahead")).1, 0);
+        assert_eq!(processes(|| g.tree(&second).expect("tree")).1, 1);
+        assert_eq!(processes(|| g.tree(&second).expect("tree")).1, 0);
+        assert_eq!(processes(|| g.commit_time(&second).expect("time")).1, 1);
+        assert_eq!(processes(|| g.commit_time(&second).expect("time")).1, 0);
+    }
+
+    /// A branch name or HEAD can move, so a question that names one is asked each time.
+    #[test]
+    fn a_question_that_names_a_branch_is_asked_each_time() {
+        let (_root, repo) = repo();
+        let first = git(&repo, &["rev-parse", "HEAD"]);
+        let g = Git::new(&repo);
+        assert_eq!(g.parents("HEAD").expect("parents"), Vec::<String>::new());
+        java(&repo, "B", "");
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "B"]);
+        assert_eq!(g.parents("HEAD").expect("parents"), vec![first.clone()], "HEAD moved");
+        assert_eq!(g.first_parent_count("main~1", "main").expect("count"), 1);
+        git(&repo, &["reset", "-q", "--hard", &first]);
+        assert!(g.first_parent_count("main~1", "main").is_err(), "main moved, and main~1 does not exist now");
+        assert_eq!(processes(|| g.parents("HEAD").expect("parents")).1, 1);
+    }
+
+    #[test]
+    fn the_answers_start_again_after_the_limit() {
+        let (_root, repo) = repo();
+        let mut shas = vec![git(&repo, &["rev-parse", "HEAD"])];
+        for i in 0..6 {
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", &format!("C{i}")]);
+            shas.push(git(&repo, &["rev-parse", "HEAD"]));
+        }
+        let g = Git { max_answers: 3, ..Git::new(&repo) };
+        for sha in &shas {
+            g.message(sha).expect("message");
+            assert!(g.answers.lock().expect("lock").len() <= 3, "at most 3 answers are kept");
+        }
+        // The first answer went when the list started again: it is asked again, then kept.
+        assert_eq!(processes(|| g.message(&shas[0]).expect("message")).1, 1);
+        assert_eq!(processes(|| g.message(&shas[0]).expect("message")).1, 0);
     }
 }
