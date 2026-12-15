@@ -623,25 +623,34 @@ install (README, "Install"). The binary finds nothing else on disk.
 
 The check of the working tree runs `git status`, `add -A` and `write-tree` through a private index. All these calls
 (`Git::run_with_index`) run with `core.fsmonitor=true` and `core.untrackedCache=true`, for these calls only: the config
-of the user stays as it is. On a tree of 21,000 files a status check takes 0.05 s instead of 1 s, and the check after
-an edit 0.06 s instead of 2.3 s. Side effect: git starts its `fsmonitor--daemon` for the repository, and it keeps
+of the user stays as it is. On a tree of 21,000 files the idle check of the live server took 1.1 s, and takes about
+0.06 s now (a plain `status` of a warm index can be faster than that, 0.1 s); the check after an edit took 2.3 s. Side effect: git starts its `fsmonitor--daemon` for the repository, and it keeps
 running after `serve` ends (git stops it when the repository goes away).
 
-- The tick is 500 ms by default (it was 2 s): a check is cheap now, so the wait for a change is 0.25 s on average
-  instead of 1 s.
-- Test (`test/contract/api.test.mjs`, in the contract tests): after the server has started, `git fsmonitor--daemon
-  status` succeeds for the working tree, and `core.fsmonitor` and `core.untrackedCache` are not set in its config.
+- The tick is 500 ms by default (it was 2 s). A tick takes a little more than that (work of its own), so the wait
+  for a change is about 0.4 s on average instead of about 1.2 s. The price is idle CPU: with nothing to do, a tick
+  runs two git processes (`status` and `rev-parse HEAD`; the git folder is asked once, and the branch is read from
+  `.git/HEAD`), about 11% of one core on a small repository (4% at 2 s), and the same on a large one. Before the
+  review it was 8 processes and 23%. Nothing debounces a burst of edits: each tick that sees a change makes a live
+  snapshot and a rebuild (1 s on 21,000 files), so a rebuild cannot start before the last one ends.
 - **Stage the changed paths only.** `status -z` names what changed since the last staging; `add -A -- PATHS` (literal
   paths) stages only those. `add -A` on the whole tree walks every folder (10,515 folders, 0.86 s on 21,000 files),
   because `add` does not use the untracked cache that `status` uses. The whole tree is staged when the changes are
   not known (the first staging after a reset or a snapshot request), when more than 200 paths changed, or when git
   does not take a path (a name that is not UTF-8).
-- Tests (unit tests in `worktree.rs`): after each of 20 kinds of change (a changed file, new files in new and old
+- Tests (unit tests in `worktree.rs`): after each of 19 kinds of change (a changed file, new files in new and old
   folders, a delete, a deleted folder, a rename, a mode change, odd names, ignored files, a file that becomes a
   folder and back, symlinks, an empty folder, a change that is undone, more paths than the limit), the tree from the
   staged paths equals the tree of a full `add -A` on an index of its own. `add_paths` takes odd names literally (no
-  fallback hides a failure), and `changed_paths` reads the records of `status -z` (renames, folders, staged-only).
-  Five changes to the code fail them.
+  fallback hides a failure), `changed_paths` reads the records of `status -z` (renames, copies, folders, staged-only,
+  a path of one character), the limit of 200 paths is exact, a path with U+FFFD is never staged by path, a path that
+  git does not take falls back to the whole tree (and is logged), and a failed staging leaves the change to be staged
+  again. Eleven changes to the code fail them.
+- Contract test (`test/contract/api.test.mjs`): after the server has started, `git fsmonitor--daemon status` succeeds
+  for the working tree, `core.fsmonitor` and `core.untrackedCache` are not set in its config, and the private index of the tool holds the monitor token (`FSMN`) and the untracked cache (`UNTR`). It skips when git cannot run its
+  monitor here.
+- Git 2.37 or later (the built-in monitor). Where git cannot run it, the test skips; whether `serve` is only slower
+  there is not checked.
 - Measured on a clone of a 21,000-file repository with 15 local commits (one edit of a Java file, from the write to a
   new `/api/timeline`): 6 s before, 3 s with the flags and the 500 ms tick, **1.4–2.2 s** with the staged paths. The
   rest is the resolve (`update_local`, 1.0 s) and the page (0.4 s): step 5b.

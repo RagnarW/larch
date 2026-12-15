@@ -39,6 +39,8 @@ pub struct WorkTree {
     live: Option<Snap>,
     last_change: Instant,
     dirty: bool,
+    /// True when the last staging took the whole tree (`add -A`), false when it took the changed paths only.
+    whole_tree: bool,
 }
 
 impl WorkTree {
@@ -54,6 +56,7 @@ impl WorkTree {
             live: None,
             last_change: Instant::now(),
             dirty: true,
+            whole_tree: true,
         }
     }
 
@@ -102,15 +105,26 @@ impl WorkTree {
         if !self.dirty {
             return Ok(None);
         }
+        let tree = self.stage_paths(paths)?;
+        // Only now: when the staging failed, the next check stages the whole tree again.
         self.dirty = false;
-        let staged = match paths {
-            Some(p) if p.len() <= MAX_PATHS => self.git.add_paths(&self.index, &p).is_ok(),
-            _ => false,
-        };
-        if !staged {
+        Ok(Some(tree))
+    }
+
+    /// Stages `paths` (None: not known) and returns the tree. See [`WorkTree::stage`].
+    fn stage_paths(&mut self, paths: Option<Vec<String>>) -> Result<String, Error> {
+        self.whole_tree = true;
+        if let Some(p) = paths.filter(|p| can_stage_by_path(p)) {
+            match self.git.add_paths(&self.index, &p) {
+                Ok(()) => self.whole_tree = false,
+                // A path that went away between the status and the add, or one that git does not take.
+                Err(e) => eprintln!("larch: staging {} changed path(s) failed, staging the whole tree: {e}", p.len()),
+            }
+        }
+        if self.whole_tree {
             self.git.run_with_index(&self.index, &["add", "-A"])?;
         }
-        Ok(Some(self.git.run_with_index(&self.index, &["write-tree"])?.trim().to_string()))
+        Ok(self.git.run_with_index(&self.index, &["write-tree"])?.trim().to_string())
     }
 
     /// Checks the working tree. True when the snapshots changed: a new or changed live snapshot, a live snapshot that
@@ -174,6 +188,12 @@ impl WorkTree {
         std::fs::rename(&temp, &self.state_file)?;
         Ok(())
     }
+}
+
+/// True when staging these paths one by one is safe and cheap: not too many, and none with a byte that is not UTF-8
+/// (the text of the status has U+FFFD there, which is no path of the working tree).
+fn can_stage_by_path(paths: &[String]) -> bool {
+    paths.len() <= MAX_PATHS && !paths.iter().any(|p| p.contains('\u{fffd}'))
 }
 
 /// The paths that `git status --porcelain -z` shows as changed in the working tree: the second column is not a space,
@@ -310,6 +330,18 @@ mod tests {
         let status = " M a b.txt\0?? new/\0R  to.txt\0from.txt\0A  staged.txt\0MM both.txt\0 D gone.txt\0";
         assert_eq!(changed_paths(status), ["a b.txt", "new/", "both.txt", "gone.txt"]);
         assert!(changed_paths("").is_empty());
+        // A copy has its old path in the next record too, and a path of one character is a path.
+        assert_eq!(changed_paths("C  copy.txt\0orig.txt\0 M a\0?? b\0"), ["a", "b"]);
+        assert_eq!(changed_paths("CM copy.txt\0orig.txt\0"), ["copy.txt"]);
+    }
+
+    #[test]
+    fn only_a_few_paths_without_a_replacement_character_are_staged_by_path() {
+        let n = |k: usize| (0..k).map(|i| format!("f{i}")).collect::<Vec<_>>();
+        assert!(can_stage_by_path(&n(MAX_PATHS)));
+        assert!(!can_stage_by_path(&n(MAX_PATHS + 1)));
+        assert!(!can_stage_by_path(&["ok".to_string(), "bad\u{fffd}name".to_string()]));
+        assert!(can_stage_by_path(&[]));
     }
 
     /// Staging only the paths that status names gives the tree of a full `add -A`, after each kind of change.
@@ -333,6 +365,7 @@ mod tests {
         // After a reset the first staging is of the whole tree: nothing is known about the changes yet.
         let first = work.stage().expect("stage");
         assert_eq!(first, Some(full_tree(&repo, &head2, "ref-index-0")));
+        assert!(work.whole_tree, "the first staging after a reset is of the whole tree");
         let mut last = first.expect("a tree");
         let mut n = 0;
         let mut check = |work: &mut WorkTree, what: &str| {
@@ -350,6 +383,7 @@ mod tests {
         check(&mut work, "nothing changed");
         w("docs/a.md", "changed\n");
         check(&mut work, "a changed file");
+        assert!(!work.whole_tree, "one changed path is staged by its path");
         w("deep/er/est/New.java", "class New {}\n");
         check(&mut work, "a new file in new folders");
         w("docs/new.md", "x\n");
@@ -394,11 +428,13 @@ mod tests {
         w("docs/a.md", "start\n");
         check(&mut work, "a file back to its old text");
         for i in 0..(MAX_PATHS + 50) {
-            w(&format!("many/f{i}.txt"), "x\n");
+            w(&format!("docs/g{i}.txt"), "x\n");
         }
         check(&mut work, "more paths than the limit: the whole tree");
-        w("many/f1.txt", "once more\n");
+        assert!(work.whole_tree, "more paths than the limit: `add -A`");
+        w("docs/g1.txt", "once more\n");
         check(&mut work, "one change after many");
+        assert!(!work.whole_tree);
         check(&mut work, "nothing changed again");
     }
 
@@ -424,5 +460,36 @@ mod tests {
         for name in ["we ird [x]*?.txt", ":colon.txt", ":(exclude)x.txt", "-dash.txt"] {
             assert!(staged.contains(name), "{name} is staged");
         }
+    }
+
+    /// A path that went away between the status and the add makes `add` fail: the whole tree is staged then.
+    #[test]
+    fn a_path_that_git_does_not_take_falls_back_to_the_whole_tree() {
+        let (_root, repo, mut work, _head) = setup(Duration::ZERO);
+        work.stage().expect("stage");
+        std::fs::write(repo.join("real.txt"), "x\n").expect("a file");
+        let tree = work.stage_paths(Some(vec!["real.txt".into(), "no/such/path".into()])).expect("stage");
+        assert!(work.whole_tree, "the staging by path failed, so the whole tree was staged");
+        assert_eq!(tree, full_tree(&repo, &git(&repo, &["rev-parse", "HEAD"]), "ref-index"));
+        std::fs::write(repo.join("real2.txt"), "x\n").expect("a file");
+        let tree = work.stage_paths(Some(vec!["real2.txt".into()])).expect("stage");
+        assert!(!work.whole_tree);
+        assert_eq!(tree, full_tree(&repo, &git(&repo, &["rev-parse", "HEAD"]), "ref-index-2"));
+    }
+
+    /// When the staging fails (git refuses an empty repository inside the tree), the change is not forgotten: the next
+    /// check stages again, and works when the cause is gone.
+    #[test]
+    fn a_failed_staging_is_tried_again() {
+        let (_root, repo, mut work, head) = setup(Duration::ZERO);
+        work.stage().expect("stage");
+        std::fs::write(repo.join("good.txt"), "x\n").expect("a file");
+        git(&repo, &["init", "-q", "nested"]);
+        assert!(work.stage().is_err(), "git cannot stage a repository with no commit");
+        assert!(work.dirty, "the change stays to be staged");
+        std::fs::remove_dir_all(repo.join("nested")).expect("remove");
+        let tree = work.stage().expect("stage").expect("the change is still there");
+        assert_eq!(tree, full_tree(&repo, &head, "ref-index"));
+        assert!(!work.dirty);
     }
 }

@@ -8,11 +8,13 @@ use std::process::{Command, Stdio};
 
 pub struct Git {
     repo: PathBuf,
+    /// The git folder of the working tree, asked once: the tick reads files in it, and each question is a process.
+    dir: std::sync::OnceLock<PathBuf>,
 }
 
 impl Git {
     pub fn new(repo: &Path) -> Self {
-        Self { repo: repo.to_path_buf() }
+        Self { repo: repo.to_path_buf(), dir: std::sync::OnceLock::new() }
     }
 
     /// Git in the repository. Paths come out as they are: git quotes a path outside ASCII by default, and such a path
@@ -62,11 +64,19 @@ impl Git {
 
     /// The git folder of this working tree: `.git`, or the folder of a linked working tree.
     pub fn git_dir(&self) -> Result<PathBuf, Error> {
-        Ok(PathBuf::from(self.run(&["rev-parse", "--absolute-git-dir"])?.trim()))
+        if let Some(dir) = self.dir.get() {
+            return Ok(dir.clone());
+        }
+        let dir = PathBuf::from(self.run(&["rev-parse", "--absolute-git-dir"])?.trim());
+        Ok(self.dir.get_or_init(|| dir).clone())
     }
 
     /// The path of a file in the git folder, for example `index`.
     pub fn git_path(&self, name: &str) -> Result<PathBuf, Error> {
+        // The files that git keeps for each working tree are in its git folder: no process needed.
+        if ["index.lock", "rebase-merge", "rebase-apply"].contains(&name) {
+            return Ok(self.git_dir()?.join(name));
+        }
         Ok(self.repo.join(self.run(&["rev-parse", "--git-path", name])?.trim()))
     }
 
@@ -82,6 +92,13 @@ impl Git {
 
     /// The checked-out branch, or `None` when HEAD is detached.
     pub fn branch(&self) -> Option<String> {
+        // HEAD of a checked-out branch is the file `ref: refs/heads/NAME`: no process needed.
+        if let Ok(head) = std::fs::read_to_string(self.git_dir().ok()?.join("HEAD"))
+            && let Some(name) = head.strip_prefix("ref: refs/heads/")
+            && !name.trim().is_empty()
+        {
+            return Some(name.trim().to_string());
+        }
         let output = self.command().args(["symbolic-ref", "--quiet", "--short", "HEAD"]).output().ok()?;
         let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
         (output.status.success() && !name.is_empty()).then_some(name)
