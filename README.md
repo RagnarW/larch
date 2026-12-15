@@ -59,6 +59,10 @@ in a clone with none of them, give `--base REV`.
 There is one server for each working tree, as an IDE has one window for each project. `serve` records its port in
 `.git/larch/server.json`. When a server already runs for the working tree, `serve` opens its page and exits.
 
+To see edits fast on a large repository, `serve` uses the file system monitor of git for its own checks of the working
+tree: git starts its `fsmonitor--daemon` for the repository, and the daemon keeps running after `serve` ends. Your git
+config does not change. `git fsmonitor--daemon stop` stops it.
+
 The Claude Code plugin gives Claude the proposal skill in every repository. In Claude Code:
 
 ```

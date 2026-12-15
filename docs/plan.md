@@ -17,7 +17,12 @@ Larch shows the changes of a branch or a stack of pull requests as an architectu
    - 4d. **Proposals**: a planned architecture change, kept in versions, and compared with the code. The
      `proposal` commands, the `proposal` and `proposals` sections, and plan views. Done.
    - 4e. **The install and the plugin** for coding agents. Done.
-5. The incremental model: a graph that updates in place, and delta events to the UI.
+5. The incremental model, in parts. The order follows the measurement of a live update on a tree of 21,000 files:
+   change detection and the wait for a tick took two thirds of 6 s, the resolve of the whole tree one sixth, and the
+   payload (0.5 MB) almost nothing.
+   - 5a. **Change detection** through the file system monitor of git, and staging of the changed paths only. Done.
+   - 5b. A graph that updates in place, from the changed files.
+   - 5c. Delta events to the UI, only if the UI time or a large stack needs them.
 
 Each step ends when its tests pass. The tests come before the code.
 
@@ -434,7 +439,7 @@ GET  /*                the UI
 - 403 also for an `Origin` that is not a page on this machine (`http://` and a local host name, any port). A form on
   another site can post to 127.0.0.1 with a good `Host`; the browser then sends the origin of that site, or `null`.
   Both servers (`--repo` and `--timeline`) have this rule.
-- Each tick (`--tick-ms`, 2000 by default) checks HEAD and the working tree. A new commit or a new live snapshot
+- Each tick (`--tick-ms`, 500 by default) checks HEAD and the working tree. A new commit or a new live snapshot
   builds only the new positions at the end; the positions before stay, with their graphs. Another branch (with no
   `--pr`) builds everything again, because the branch can have another pull request. After a failed build for a
   branch, the next try waits 30 s. While git changes the working tree, the tick waits: git holds `index.lock`
@@ -613,3 +618,30 @@ install (README, "Install"). The binary finds nothing else on disk.
   lines; the plugin folder holds the manifest, the skill and files of the plugin format only.
 - After the review: the test takes the tool name from the manifest, not from the file name of the binary, and reads
   the folder and the commands from the guide, not from constants.
+
+## Step 5a: change detection
+
+The check of the working tree runs `git status`, `add -A` and `write-tree` through a private index. All these calls
+(`Git::run_with_index`) run with `core.fsmonitor=true` and `core.untrackedCache=true`, for these calls only: the config
+of the user stays as it is. On a tree of 21,000 files a status check takes 0.05 s instead of 1 s, and the check after
+an edit 0.06 s instead of 2.3 s. Side effect: git starts its `fsmonitor--daemon` for the repository, and it keeps
+running after `serve` ends (git stops it when the repository goes away).
+
+- The tick is 500 ms by default (it was 2 s): a check is cheap now, so the wait for a change is 0.25 s on average
+  instead of 1 s.
+- Test (`test/contract/api.test.mjs`, in the contract tests): after the server has started, `git fsmonitor--daemon
+  status` succeeds for the working tree, and `core.fsmonitor` and `core.untrackedCache` are not set in its config.
+- **Stage the changed paths only.** `status -z` names what changed since the last staging; `add -A -- PATHS` (literal
+  paths) stages only those. `add -A` on the whole tree walks every folder (10,515 folders, 0.86 s on 21,000 files),
+  because `add` does not use the untracked cache that `status` uses. The whole tree is staged when the changes are
+  not known (the first staging after a reset or a snapshot request), when more than 200 paths changed, or when git
+  does not take a path (a name that is not UTF-8).
+- Tests (unit tests in `worktree.rs`): after each of 20 kinds of change (a changed file, new files in new and old
+  folders, a delete, a deleted folder, a rename, a mode change, odd names, ignored files, a file that becomes a
+  folder and back, symlinks, an empty folder, a change that is undone, more paths than the limit), the tree from the
+  staged paths equals the tree of a full `add -A` on an index of its own. `add_paths` takes odd names literally (no
+  fallback hides a failure), and `changed_paths` reads the records of `status -z` (renames, folders, staged-only).
+  Five changes to the code fail them.
+- Measured on a clone of a 21,000-file repository with 15 local commits (one edit of a Java file, from the write to a
+  new `/api/timeline`): 6 s before, 3 s with the flags and the 500 ms tick, **1.4–2.2 s** with the staged paths. The
+  rest is the resolve (`update_local`, 1.0 s) and the page (0.4 s): step 5b.

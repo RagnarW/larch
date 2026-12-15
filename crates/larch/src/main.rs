@@ -113,7 +113,7 @@ enum Command {
         #[arg(long, hide = true)]
         quiet_ms: Option<u64>,
         /// How often HEAD and the working tree are checked, in milliseconds (for tests).
-        #[arg(long, hide = true, default_value_t = 2000, value_parser = clap::value_parser!(u64).range(1..))]
+        #[arg(long, hide = true, default_value_t = 500, value_parser = clap::value_parser!(u64).range(1..))]
         tick_ms: u64,
         /// Do not show the commits that are not pushed and the working tree.
         #[arg(long)]
