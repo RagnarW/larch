@@ -53,6 +53,9 @@ larch serve            # opens the map on a free port
 larch proposal guide
 ```
 
+`serve` compares the branch with its base. It looks for `origin/HEAD`, `origin/dev`, `origin/main` and `origin/master`;
+in a clone with none of them, give `--base REV`.
+
 There is one server for each working tree, as an IDE has one window for each project. `serve` records its port in
 `.git/larch/server.json`. When a server already runs for the working tree, `serve` opens its page and exits.
 
@@ -70,7 +73,8 @@ After a change to the skill, run `/plugin marketplace update larch`.
 
 The tool follows the working tree for any editor. To also keep a snapshot when Claude Code ends a turn, add a `Stop`
 hook in the repository you work in (`.claude/settings.local.json`). `larch snapshot` finds the server of the working
-tree, and does nothing when no server runs:
+tree, and does nothing when no server runs. The hook shell may have another PATH than yours. When it does not find
+`larch`, the hook does nothing and shows no error: then write the absolute path of the binary in the command.
 
 ```json
 {

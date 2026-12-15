@@ -606,6 +606,10 @@ install (README, "Install"). The binary finds nothing else on disk.
   guide, not the skill.
 - The README has the optional `Stop` hook that runs `larch snapshot` at the end of each turn.
 - Test (`test/contract/plugin.test.mjs`, in the contract tests): the binary runs `proposal guide` through a symlink on
-  the PATH from another folder; the marketplace and the manifest are well formed and agree on the name; the skill has
-  a front matter, names the guide command, the proposal folder and `proposal agree`, and stays under 40 lines; the
-  plugin folder holds no other file.
+  the PATH (found first by the shell) from a folder that is no repository; the marketplace and the manifest are well
+  formed and agree on the name, and the plugin version is the version in `Cargo.toml`; the guide names the tool and the
+  proposal folder; the skill has a front matter with a name and a "Use when" description, names the same folder as the
+  guide, names only commands that the guide knows (and `guide` and `agree`), names only this tool, and stays under 40
+  lines; the plugin folder holds the manifest, the skill and files of the plugin format only.
+- After the review: the test takes the tool name from the manifest, not from the file name of the binary, and reads
+  the folder and the commands from the guide, not from constants.
