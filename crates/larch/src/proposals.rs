@@ -40,30 +40,60 @@ impl Store {
         Ok(serde_json::from_str(&std::fs::read_to_string(file)?)?)
     }
 
+    /// Writes `index.json` through a file of its own and a rename, so that a reader never sees half of it.
     fn write_index(&self, index: &Index) -> Result<(), Error> {
         std::fs::create_dir_all(&self.dir)?;
-        std::fs::write(self.dir.join("index.json"), serde_json::to_string_pretty(index)?)?;
-        Ok(())
+        write_whole(&self.dir.join("index.json"), serde_json::to_string_pretty(index)?.as_bytes())
+    }
+
+    /// Waits for the other commands on this proposal, then holds it until the lock is dropped. The lock is the file
+    /// `<proposals>/<name>.lock`, next to the folder, so that it is no file of the proposal.
+    fn lock(&self) -> Result<Lock, Error> {
+        let parent = self.dir.parent().ok_or("a proposal folder has a parent")?;
+        std::fs::create_dir_all(parent)?;
+        let name = self.dir.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let path = parent.join(format!("{name}.lock"));
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(_) => return Ok(Lock(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && std::time::Instant::now() < end => {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    return Err(format!(
+                        "another command changes the proposal: {} exists. When no command runs, delete it.",
+                        path.display()
+                    )
+                    .into());
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
     }
 
     fn version_file(&self, number: usize) -> PathBuf {
         self.dir.join(format!("v{}.json", pad(number)))
     }
 
-    /// Version `number`, read. An error when the index has no such version.
+    /// Version `number`, read and checked. An error when the index has no such version, or the file is not a good
+    /// version (someone changed it by hand).
     fn version(&self, index: &Index, number: usize) -> Result<VersionFile, Error> {
         if number < 1 || number > index.versions.len() {
             return Err(format!("there is no version v{}", pad(number)).into());
         }
-        parse(&std::fs::read_to_string(self.version_file(number))?)
+        let version: VersionFile = parse(&std::fs::read_to_string(self.version_file(number))?)?;
+        proposal::validate(&version).map_err(|e| format!("v{}: {e}", pad(number)))?;
+        Ok(version)
     }
 
-    /// Writes `content` as the next version, with its note. Gives the new number.
+    /// Writes `content` as the next version, with its note. Gives the new number. The caller holds the lock. A version
+    /// file that the index does not name (a command that stopped half way) is not a version: the new one replaces it.
     fn append(&self, content: &[u8], note: &str) -> Result<usize, Error> {
         let mut index = self.index()?;
         let number = index.versions.len() + 1;
         std::fs::create_dir_all(&self.dir)?;
-        std::fs::OpenOptions::new().write(true).create_new(true).open(self.version_file(number))?.write_all(content)?;
+        write_whole(&self.version_file(number), content)?;
         index.versions.push(proposal::Entry { number, date: Some(clock::now()), note: Some(note.to_string()) });
         self.write_index(&index)?;
         Ok(number)
@@ -106,6 +136,24 @@ impl Store {
         let name = self.dir.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         Ok(Loaded::new(&name, &index, files, notes)?)
     }
+}
+
+/// The lock of one proposal: the file goes when the lock is dropped.
+struct Lock(PathBuf);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Writes a file through a file of its own in the same folder and a rename.
+fn write_whole(path: &Path, content: &[u8]) -> Result<(), Error> {
+    let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let temp = path.with_file_name(format!(".{name}.tmp-{}", std::process::id()));
+    std::fs::write(&temp, content)?;
+    std::fs::rename(&temp, path)?;
+    Ok(())
 }
 
 /// A JSON object of type `T`.
@@ -224,6 +272,8 @@ fn version_number(text: &str) -> Result<usize, Error> {
 pub fn run(repo: &Path, name: &str, command: &str, rest: &[String], args: &Args, cache: &dyn Cache) -> ExitCode {
     let store = Store { dir: dir_of(repo).join(name) };
     let result = (|| -> Result<(), Error> {
+        // The commands that change files wait for each other: two at the same time could lose a version.
+        let _lock = if command == "check" { None } else { Some(store.lock()?) };
         match command {
             "check" => check(repo, &store, args.at.as_deref(), cache),
             "save" => {
@@ -381,4 +431,29 @@ fn report(
     }
     line("A planned edge that is not done can be a resolver miss: the resolver finds about 90 % of the edges.".into());
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn the_stamps_see_a_change_of_time_and_of_content() {
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let proposal = dir.path().join("p");
+        std::fs::create_dir(&proposal).expect("the folder");
+        let file = proposal.join("index.json");
+        std::fs::write(&file, "aaaa").expect("a file");
+        let set_time = |secs: u64| {
+            let f = std::fs::File::options().write(true).open(&file).expect("the file");
+            f.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(secs)).expect("a time");
+        };
+        set_time(1_000_000);
+        let (files, etag) = (files_stamp(dir.path()), stamp(&proposal).expect("a stamp"));
+        set_time(2_000_000);
+        assert_ne!(files_stamp(dir.path()), files, "the same size, another time");
+        std::fs::write(&file, "bbbb").expect("a file");
+        assert_ne!(stamp(&proposal).expect("a stamp"), etag, "the same name and size, other bytes");
+    }
 }

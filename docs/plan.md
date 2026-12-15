@@ -568,6 +568,11 @@ The format, the compare and the commands are in [proposals.md](proposals.md); th
   test code). A moved type keeps its members and gets the path of its new FQN in the same source root.
 - `proposal check` compares with the working tree through a copy of the index (in `<git-dir>/larch/`), so the index
   of the user does not change. The other files that changed leave out `.larch`.
+- The commands that change files hold a lock file next to the proposal folder, and write through a rename, so that
+  two commands at the same time lose no version. Each version is checked when it is read.
+- Known limit: a plan view is built on the thread that owns the live state. A plan whose base graph is not kept
+  delays the next tick, and a plan asked for during a long build waits for it. The graphs hold `Rc`, so another
+  thread cannot share them.
 
 ### Tests
 
@@ -582,3 +587,8 @@ The format, the compare and the commands are in [proposals.md](proposals.md); th
   new version that changes the ETag, and a new version of the bound proposal that shows by itself.
 - The `shop` golden of step 2b now has its proposal (`tests/timeline/shop.proposals/`), with two versions, a note, and
   a compare with links. The compare maps the types, links and edges to names.
+- After the review: 30 commands at the same time (save, agree, note) lose no version and leave no lock; a version
+  changed by hand is refused with its number, and the timeline warns about it; a past use is named "used"; a stray
+  file in the proposal folder is no proposal. Unit tests: edges that follow a move and go with a removal or an
+  unedge, a move that is done only when the old type is gone, the order of the edges, `agreed: 0`, the ties of the
+  list, the kinds of notes, and the stamps (the change time, the bytes).

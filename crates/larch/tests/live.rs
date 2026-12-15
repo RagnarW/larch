@@ -277,6 +277,12 @@ fn proposals_are_listed_compared_and_opened_on_their_own_base() {
     let add = serde_json::json!([{"id": "a1", "op": "add", "type": "p.Cache", "kind": "class"}]);
     save("p", "feat/x", add.clone(), "first");
     save("q", "feat/q", serde_json::json!([{"id": "r1", "op": "remove", "type": "p.Store"}]), "first");
+    // A version that someone changed by hand, and a file that is no proposal.
+    save("broken", "feat/b", add.clone(), "first");
+    let hand =
+        serde_json::json!({"title": "b", "base": base, "branch": "feat/b", "items": [{"id": "a1", "op": "add"}]});
+    std::fs::write(work.join(".larch/proposals/broken/v001.json"), hand.to_string()).expect("a hand edit");
+    std::fs::write(work.join(".larch/proposals/stray"), "").expect("a stray file");
     let server = start(&work, &cache);
     let port = server.port;
 
@@ -292,6 +298,11 @@ fn proposals_are_listed_compared_and_opened_on_their_own_base() {
     assert_eq!(t["proposal"]["name"], "p");
     assert_eq!(t["proposal"]["compare"]["whole"]["asPlanned"], serde_json::json!(["a1"]));
     assert_eq!(kinds(&t), "base,local,live");
+    let warnings = t["warnings"].as_array().expect("warnings");
+    assert!(
+        warnings.iter().any(|w| w == "The proposal broken cannot be read: v001: item a1 (add) lacks the field type"),
+        "{warnings:?}"
+    );
 
     // A plan view: on demand, on its own base, with an ETag.
     let (status, head, body) = request(port, "GET", "/api/proposal?name=q", "localhost", "");
@@ -310,7 +321,7 @@ fn proposals_are_listed_compared_and_opened_on_their_own_base() {
     assert_eq!(q["types"][removed[0]["type"].as_u64().expect("an id") as usize]["fqn"], "p.Store");
     let same = format!("Host: localhost\r\nIf-None-Match: {etag}\r\n");
     assert_eq!(request_with(port, "GET", "/api/proposal?name=q", &same, "").0, 304);
-    for bad in ["nothing", "..%2Fq", ""] {
+    for bad in ["nothing", "..%2Fq", "", "stray", "broken"] {
         assert_eq!(request(port, "GET", &format!("/api/proposal?name={bad}"), "localhost", "").0, 404, "{bad}");
     }
     assert_eq!(request(port, "POST", "/api/proposal?name=q", "localhost", "").0, 405);
@@ -347,6 +358,11 @@ fn proposals_are_listed_compared_and_opened_on_their_own_base() {
     };
     assert_eq!(at(1), ["MOVED p.depot.Depot"]);
     assert_eq!(at(2), ["MOVED p.Store"], "the step into v2 moves the type back");
+    // The whole plan of v1 is its step from the base: the same moves.
+    let (v1, c1) = (&m["selections"]["v:1"], &m["selections"]["c:1"]);
+    for field in ["touched", "related", "context"] {
+        assert_eq!(v1[field], c1[field], "{field}");
+    }
     save("p", "feat/x", add, "second");
     until("the new version on the timeline", || {
         Some(json(port, "/api/timeline")).filter(|t| t["proposal"]["counted"] == 2)

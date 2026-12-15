@@ -19,7 +19,7 @@ These files are source data: nothing makes them again. Keep them in the reposito
 
 `larch index` and `larch serve` read them from `.larch/proposals/`, or from `--proposals DIR`. A proposal binds to
 the timeline when the branch of the version that counts is the checked-out branch (with `--proposals`, also the head
-branch of the top pull request). The page lists all proposals and opens any of them on its own base. Only the
+branch of the top pull request). When two proposals name that branch, the first in name order binds. The page lists all proposals and opens any of them on its own base. Only the
 compare with the code needs the branch.
 
 ## The version file
@@ -98,5 +98,11 @@ not planned": the types whose signature or body changed and that no item names. 
 by name, the others as a count for each item. Last, it lists the changed files that are not Java: the map does not
 see them. A planned dependency that is not done can be one that the analyser did not find.
 
-`check` exits 0 when it ran, and 1 when the proposal cannot be read. The other commands exit 1 with a message for a
-wrong argument or a bad file.
+`check` exits 0 when it ran, and 1 when the proposal cannot be read, or the base or `--at` is not a commit. The other
+commands exit 1 with a message for a wrong argument or a bad file.
+
+Larch checks each version when it reads it: a file that someone changed by hand and that is not a good version makes
+the proposal one that "cannot be read". The commands that change files wait for each other: each holds
+`.larch/proposals/<name>.lock` while it runs, and writes `index.json` and version files through a rename. When a
+command stops before it writes `index.json`, the next `save` writes over the version file that the index does not
+name.

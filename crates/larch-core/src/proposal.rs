@@ -1000,4 +1000,109 @@ mod tests {
         assert_eq!(names, ["c", "d", "b", "a"]);
         assert_eq!(list(&[], None), None);
     }
+
+    #[test]
+    fn edges_follow_a_move_and_go_with_a_removal_and_an_unedge() {
+        let apply_one = |json: &str| -> (Snapshot, Vec<String>) {
+            let mut misfits = Vec::new();
+            (apply(&graph(), &[item(json)], &mut BTreeMap::new(), &mut misfits), misfits)
+        };
+        let (g, _) = apply_one(r#"{"id": "m", "op": "move", "type": "p.core.Store", "to": "p.store.Store"}"#);
+        assert_eq!(g.edges["p.core.Reader"].get("p.store.Store"), Some(&kind::FIELD), "the use follows the move");
+        assert!(!g.edges["p.core.Reader"].contains_key("p.core.Store"));
+        let (g, _) = apply_one(r#"{"id": "r", "op": "remove", "type": "p.core.Store"}"#);
+        assert!(
+            !g.edges["p.core.Reader"].contains_key("p.core.Store")
+                && !g.edges["p.app.App"].contains_key("p.core.Store")
+        );
+        let (g, _) =
+            apply_one(r#"{"id": "u", "op": "unedge", "from": "p.core.Reader", "to": "p.core.Store", "kind": "uses"}"#);
+        assert!(!g.edges["p.core.Reader"].contains_key("p.core.Store"), "no edge with no kinds is left");
+        let (_, misfits) =
+            apply_one(r#"{"id": "e", "op": "edge", "from": "p.core.Reader", "to": "p.core.Gone", "kind": "uses"}"#);
+        assert_eq!(misfits, ["e edge p.core.Reader -> p.core.Gone uses: an end does not exist"]);
+    }
+
+    #[test]
+    fn a_move_is_done_only_when_the_old_type_is_gone() {
+        let start = graph();
+        let mut end = start.clone();
+        end.types.insert("p.read.Reader".into(), ty("p.read.Reader", "core/src/main/java/p/read/Reader.java"));
+        let items = [item(r#"{"id": "m1", "op": "move", "type": "p.core.Reader", "to": "p.read.Reader"}"#)];
+        let g = compare(&items, &start, &end, &crate::changes::diff(&start, &end, &BTreeMap::new()));
+        assert_eq!(g.not_done, ["m1"]);
+    }
+
+    #[test]
+    fn the_edges_that_are_not_planned_are_in_order() {
+        let start = graph();
+        let mut end = start.clone();
+        for (from, to) in [
+            ("p.core.Store", "p.app.App"),
+            ("p.app.App", "p.core.Reader"),
+            ("p.core.Reader", "p.app.App"),
+            ("p.app.App", "p.core.StoreTest"),
+        ] {
+            end.edges.entry(from.into()).or_default().insert(to.into(), kind::FIELD);
+        }
+        let g = compare(&[], &start, &end, &[]);
+        let order: Vec<(&str, &str)> = g.edges.iter().map(|e| (e.from.as_str(), e.to.as_str())).collect();
+        assert_eq!(
+            order,
+            [
+                ("p.app.App", "p.core.Reader"),
+                ("p.app.App", "p.core.StoreTest"),
+                ("p.core.Reader", "p.app.App"),
+                ("p.core.Store", "p.app.App"),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_version_that_counts_must_exist() {
+        let file =
+            || VersionFile { title: None, base: None, branch: None, summary: None, items: Some(vec![]), split: None };
+        let index = |agreed| Index { versions: vec![Entry { number: 1, date: None, note: None }], agreed };
+        assert_eq!(
+            Loaded::new("p", &index(Some(0)), vec![file()], vec![]).expect_err("v0"),
+            "there is no version v000"
+        );
+        assert_eq!(
+            Loaded::new("p", &index(Some(2)), vec![file()], vec![]).expect_err("v2"),
+            "there is no version v002"
+        );
+        assert_eq!(Loaded::new("p", &index(Some(1)), vec![file()], vec![]).map(|p| p.counted), Ok(1));
+    }
+
+    #[test]
+    fn the_list_breaks_ties_by_name_and_puts_no_date_last() {
+        let p = |name: &str, date: Option<&str>| {
+            let index =
+                Index { versions: vec![Entry { number: 1, date: date.map(String::from), note: None }], agreed: None };
+            let file =
+                VersionFile { title: None, base: None, branch: None, summary: None, items: Some(vec![]), split: None };
+            Loaded::new(name, &index, vec![file], vec![]).expect("a proposal")
+        };
+        let all = [p("none", None), p("b", Some("2026-01-01")), p("a", Some("2026-01-01"))];
+        let names: Vec<String> = list(&all, None).expect("a list").into_iter().map(|s| s.name).collect();
+        assert_eq!(names, ["a", "b", "none"]);
+    }
+
+    #[test]
+    fn only_realized_as_notes_map_names_also_of_removals_and_edge_starts() {
+        let items = [
+            item(r#"{"id": "a1", "op": "add", "type": "p.Cache", "kind": "class"}"#),
+            item(r#"{"id": "e1", "op": "edge", "from": "p.Cache", "to": "p.Store", "kind": "uses"}"#),
+            item(r#"{"id": "r1", "op": "remove", "type": "p.Old"}"#),
+        ];
+        let note = |item: &str, kind: &str, fqn: &str| -> Note {
+            serde_json::from_value(serde_json::json!({"item": item, "kind": kind, "text": "t", "fqn": fqn}))
+                .expect("a note")
+        };
+        let m = mapped(&items, &[note("a1", "realized-as", "p.OrderCache"), note("r1", "realized-as", "p.Older")]);
+        assert_eq!(m[1].from.as_deref(), Some("p.OrderCache"), "the start of an edge is mapped");
+        assert_eq!(m[2].ty.as_deref(), Some("p.Older"), "a removal is mapped");
+        let m = mapped(&items, &[note("a1", "note", "p.OrderCache")]);
+        assert_eq!(m[0].ty.as_deref(), Some("p.Cache"), "a plain note maps nothing");
+    }
 }

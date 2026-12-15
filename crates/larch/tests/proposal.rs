@@ -272,3 +272,97 @@ fn with_a_split_each_pull_request_is_compared_with_the_slices_up_to_it() {
         compare["pr:1"]["notPlanned"]["types"].as_array().expect("types").iter().map(fqn).collect();
     assert!(not_planned.is_empty(), "the index of the second pull request is not in the range of the first");
 }
+
+#[test]
+fn commands_at_the_same_time_lose_no_version() {
+    let root = tempfile::tempdir().expect("a temp folder");
+    let repo = repository(root.path());
+    let v = json!({"title": "P", "base": head(&repo), "branch": "x", "summary": "S.",
+                   "items": [{"id": "a1", "op": "add", "type": "org.example.core.Cache", "kind": "class"}]});
+    write(root.path(), "v.json", &v.to_string());
+    let args = |command: &str| -> Vec<String> {
+        let mut a = vec!["proposal".to_string(), command.to_string(), "--name".into(), "p".into()];
+        match command {
+            "save" => a.extend(["--file", "../v.json", "--note", "n"].map(String::from)),
+            "note" => a.extend(["--item", "a1", "text"].map(String::from)),
+            _ => {}
+        }
+        a
+    };
+    assert_eq!(larch(&repo, &args("save").iter().map(String::as_str).collect::<Vec<_>>()).code, 0);
+    let children: Vec<(String, std::process::Child)> = ["save", "agree", "note"]
+        .iter()
+        .cycle()
+        .take(30)
+        .map(|command| {
+            let child = Command::new(env!("CARGO_BIN_EXE_larch"))
+                .args(args(command))
+                .current_dir(&repo)
+                .env("LARCH_CACHE", root.path().join("cache"))
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .expect("larch starts");
+            (command.to_string(), child)
+        })
+        .collect();
+    for (command, child) in children {
+        let out = child.wait_with_output().expect("larch ends");
+        assert!(out.status.success(), "{command}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    let dir = repo.join(".larch/proposals/p");
+    let index: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("index.json")).expect("the index")).expect("JSON");
+    let files = std::fs::read_dir(&dir).expect("the folder").filter_map(|e| e.ok()).filter(|e| {
+        let name = e.file_name().to_string_lossy().into_owned();
+        name.starts_with('v') && name.ends_with(".json")
+    });
+    assert_eq!(index["versions"].as_array().expect("versions").len(), 11);
+    assert_eq!(files.count(), 11, "each version file is in the index");
+    assert_eq!(std::fs::read_to_string(dir.join("notes.jsonl")).expect("the notes").lines().count(), 10);
+    assert_eq!(larch(&repo, &args("save").iter().map(String::as_str).collect::<Vec<_>>()).out.trim(), "saved v012");
+    assert!(!repo.join(".larch/proposals/p.lock").exists(), "no lock is left");
+
+    // A command waits while another holds the lock.
+    std::fs::write(repo.join(".larch/proposals/p.lock"), "").expect("a lock");
+    let waiting = Command::new(env!("CARGO_BIN_EXE_larch"))
+        .args(args("save"))
+        .current_dir(&repo)
+        .env("LARCH_CACHE", root.path().join("cache"))
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("larch starts");
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(!dir.join("v013.json").exists(), "no version while the lock is held");
+    std::fs::remove_file(repo.join(".larch/proposals/p.lock")).expect("the lock goes");
+    let out = waiting.wait_with_output().expect("larch ends");
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "saved v013");
+}
+
+#[test]
+fn a_version_changed_by_hand_is_refused_and_a_past_use_is_named() {
+    let root = tempfile::tempdir().expect("a temp folder");
+    let repo = repository(root.path());
+    let base = head(&repo);
+    let v = json!({"title": "P", "base": base, "branch": "x", "summary": "S.",
+                   "items": [{"id": "r1", "op": "remove", "type": "org.example.core.Writer"}]});
+    write(root.path(), "v.json", &v.to_string());
+    assert_eq!(larch(&repo, &["proposal", "save", "--file", "../v.json", "--note", "n", "--name", "p"]).code, 0);
+
+    // The store used the writer: removing both, the removal of the store follows from r1, through a past use.
+    std::fs::remove_file(repo.join("core/src/main/java/org/example/core/Writer.java")).expect("the writer goes");
+    std::fs::remove_file(repo.join("core/src/main/java/org/example/core/Store.java")).expect("the store goes");
+    let r = larch(&repo, &["proposal", "check", "--name", "p"]);
+    assert!(
+        r.out.contains("  type org.example.core.Store  (follows from r1: used org.example.core.Writer)\n"),
+        "{}",
+        r.out
+    );
+
+    let bad = json!({"title": "P", "base": base, "branch": "x",
+                     "items": [{"id": "e", "op": "edge", "from": "a", "to": "b", "kind": "likes"}]});
+    std::fs::write(repo.join(".larch/proposals/p/v001.json"), bad.to_string()).expect("a hand edit");
+    let r = larch(&repo, &["proposal", "check", "--name", "p"]);
+    assert_eq!(r.code, 1);
+    assert!(r.err.contains("v001: item e has an unknown edge kind: likes"), "{}", r.err);
+}
