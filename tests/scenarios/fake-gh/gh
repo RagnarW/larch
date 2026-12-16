@@ -1,0 +1,57 @@
+#!/usr/bin/env node
+// A fake gh for the scenario tests. Put this folder first on PATH.
+// FAKE_GH_FAIL set: fail like gh with no network.
+// "pr list -R OWNER/REPO --state open --json FIELDS": prints the PRs in $FAKE_GH_DIR/pr-list.json (else none) with only
+// the fields asked for, as gh does. -R must be there, and must be $FAKE_GH_REPO when that is set.
+// "api --paginate --jq .[].name repos/OWNER/REPO/branches?protected=true&per_page=100": prints the names in
+// $FAKE_GH_DIR/protected.json (else none), one on each line.
+// "api --jq .default_branch repos/OWNER/REPO": prints $FAKE_GH_DIR/default-branch. Without that file it fails: a clone
+// with origin/HEAD must not ask.
+// Anything else fails, so a test sees a gh call it did not expect.
+const { existsSync, readFileSync } = require('node:fs');
+const { join } = require('node:path');
+
+const fail = message => {
+  process.stderr.write(`fake gh: ${message}\n`);
+  process.exit(1);
+};
+if (process.env.FAKE_GH_FAIL) fail('failing on purpose');
+const args = process.argv.slice(2);
+const option = name => {
+  const i = args.indexOf(name);
+  return i < 0 ? undefined : args[i + 1];
+};
+const checkRepo = repo => {
+  if (process.env.FAKE_GH_REPO && repo !== process.env.FAKE_GH_REPO) fail(`a call for ${repo}, not ${process.env.FAKE_GH_REPO}`);
+};
+const file = name => process.env.FAKE_GH_DIR && join(process.env.FAKE_GH_DIR, name);
+if (args[0] === 'api') {
+  const jq = option('--jq');
+  const path = args.at(-1);
+  let m;
+  if ((m = /^repos\/([^/]+\/[^/]+)\/branches\?protected=true&per_page=100$/.exec(path)) && jq === '.[].name'
+      && args.includes('--paginate')) {
+    checkRepo(m[1]);
+    const names = file('protected.json') && existsSync(file('protected.json'))
+      ? JSON.parse(readFileSync(file('protected.json'), 'utf8')) : [];
+    process.stdout.write(names.map(n => n + '\n').join(''));
+    process.exit(0);
+  }
+  if ((m = /^repos\/([^/]+\/[^/]+)$/.exec(path)) && jq === '.default_branch') {
+    checkRepo(m[1]);
+    if (!file('default-branch') || !existsSync(file('default-branch'))) fail('no default-branch file: a clone with origin/HEAD must not ask');
+    process.stdout.write(readFileSync(file('default-branch'), 'utf8').trim() + '\n');
+    process.exit(0);
+  }
+}
+if (args[0] !== 'pr' || args[1] !== 'list') fail(`no answer for: ${args.join(' ')}`);
+const repo = option('-R') ?? option('--repo');
+if (!repo) fail('pr list without -R');
+checkRepo(repo);
+if (option('--state') !== 'open') fail('pr list without --state open');
+const fields = option('--json');
+if (!fields) fail('pr list without --json');
+const list = file('pr-list.json');
+const prs = list && existsSync(list) ? JSON.parse(readFileSync(list, 'utf8')) : [];
+const keep = fields.split(',');
+process.stdout.write(JSON.stringify(prs.map(pr => Object.fromEntries(keep.filter(f => f in pr).map(f => [f, pr[f]])))) + '\n');

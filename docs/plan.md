@@ -334,6 +334,13 @@ the size of the change; a click opens or closes a module or a package.
   Run them with `npm run smoke` in `ui/`, after `npm run build` and `cargo build --release`. Chromium comes from
   `npx playwright install chromium`, once.
 - The live API is step 4b. Flows and proposals come with steps 4c and 4d.
+- **`./check.sh` and CI:** `check.sh` runs the checks in order and stops at the first failure (format, UI build, clippy,
+  release build, `cargo test`, the contract tests, the live-mode test alone, Playwright). A GitHub Actions workflow
+  (`.github/workflows/ci.yml`) runs it on each push to `main` and on each pull request.
+- **Contract tests** (`tests/contract/*.test.mjs`) run the binary black-box on scenario repos (`tests/scenarios/`, fixed
+  SHAs, a fake `gh`): the CLI and its exit codes, the HTTP API and its refusals, live mode (edit, snapshot, commit,
+  branch switch), stack discovery, `serve --timeline`, and the plugin files. `ui/e2e-live/` runs the UI on the same
+  scenarios. `LARCH_TIMES=FILE` records the update times of the live test as JSON lines; no test fails on a time.
 
 ## Step 4a: `larch index --pr`
 

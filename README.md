@@ -96,11 +96,17 @@ The binary embeds the UI, so build the UI first (Node.js 22 or later):
 ```sh
 (cd ui && npm ci && npm run build)
 cargo build --release
-cargo test
-cargo clippy --all-targets -- -D warnings
-cargo fmt --check
-(cd ui && npx playwright install chromium && npm run smoke)
 ```
+
+`./check.sh` runs all checks in order and stops at the first failure: format, the UI type check and build, clippy,
+the build, `cargo test`, the contract tests, the live-mode tests and the Playwright tests. It takes about 3 minutes.
+It needs git 2.37 or later, and Chromium for Playwright once (`cd ui && npx playwright install chromium`). It must
+exit 0 before you send a change. GitHub runs it on each push and pull request.
+
+The contract tests (`tests/contract/`) run the binary on small git repositories that `tests/scenarios/build.mjs` builds
+with fixed commit SHAs, and a fake `gh` first on the PATH. They need no network. `LARCH_BIN` selects another binary
+(default `target/release/larch`). Run one file with `node --test tests/contract/api.test.mjs`. The live Playwright tests
+(`ui/e2e-live/`) run the UI on live servers over the same scenarios: `cd ui && npx playwright test --project=live`.
 
 ## License
 
