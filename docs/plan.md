@@ -666,12 +666,16 @@ local commit, on every update; renames, parents and the push of the position 120
 
 - `Git` keeps the answers to questions about commits that it asks by full SHA (`run_by_sha`): parents, message,
   merge base, first-parent count, messages and chain, changed Java files, renames, ahead and behind, tree, commit
-  time. A commit never changes, so the answer stays. A question that names a branch or `HEAD` is asked each time. At
-  most 4,096 answers are kept; past that the list starts again.
+  time. A commit never changes, so the answer stays. A question that names a branch, `HEAD` or an abbreviated SHA is
+  asked each time. At most 4,096 answers are kept; past that the list starts again. Two things change the answer
+  about a commit that stays the same: a deepened or unshallowed clone (other parents) and a replace ref (another
+  commit). Each question looks at the times of `shallow`, `packed-refs` and `refs/replace` in the shared git folder
+  (3 file stats), and all answers go when one changed.
 - Test: `an_update_of_the_working_tree_starts_no_git_process_for_each_local_commit` (`live.rs`) counts the git
   processes of one update (a thread-local counter): 14 for 2 local commits and for 12 (it was 21 and 31). Unit tests
-  in `git.rs`: each question is asked once, a question with a name is asked each time, and the limit. Four changes to
-  the code fail them.
+  in `git.rs`: each question is asked once, a question with a name or an abbreviated SHA is asked each time, the order
+  of two commits is in the key, the limit, and the answers go after an unshallow and after `git replace`. A second
+  live test does the same for kept snapshots (one `changed_java` for each). Nine changes to the code fail them.
 - Measured on the same clone (a live update, from the file write to a new `/api/timeline`): 2.0 s before, **1.5 s**
   now (the first edit after a start takes 2.3 s: the caches are empty). The page needs 0.4 s more.
 - Not done: the graph in place. Of the 240 ms for the snapshot, the resolve is 150 ms; listing the files and the

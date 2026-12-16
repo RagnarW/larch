@@ -735,4 +735,28 @@ mod tests {
         assert_eq!(many, few, "2 local commits: {few} processes, 12 local commits: {many}");
         assert!(few <= 16, "an update starts {few} git processes");
     }
+
+    /// The git processes of one update of the working tree, after `k` kept snapshots on a branch with 3 local commits.
+    fn processes_of_an_edit_after_snapshots(k: usize) -> usize {
+        let (_root, repo, mut live) = setup_with_commits(3);
+        for i in 0..k {
+            java(&repo, "Snap", &format!("int a{i};"));
+            assert!(live.tick().expect("tick"), "an edit shows");
+            assert!(live.keep_snapshot().expect("keep"), "snapshot {i} is kept");
+        }
+        java(&repo, "Edit", "int a;");
+        assert!(live.tick().expect("tick"), "an edit shows");
+        java(&repo, "Edit", "int a; int b;");
+        let before = crate::git::started();
+        assert!(live.tick().expect("tick"), "the next edit shows");
+        crate::git::started() - before
+    }
+
+    /// Each kept snapshot names its changed Java files in every update: git answers that once for each snapshot.
+    #[test]
+    fn an_update_of_the_working_tree_starts_no_git_process_for_each_kept_snapshot() {
+        let few = processes_of_an_edit_after_snapshots(1);
+        let many = processes_of_an_edit_after_snapshots(5);
+        assert_eq!(many, few, "1 kept snapshot: {few} processes, 5 kept snapshots: {many}");
+    }
 }

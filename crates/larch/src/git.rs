@@ -26,6 +26,10 @@ pub struct Git {
     answers: std::sync::Mutex<HashMap<String, String>>,
     /// At most this many answers are kept. Past it the list starts again.
     max_answers: usize,
+    /// The git folder that all working trees of the repository share, asked once.
+    common_dir: std::sync::OnceLock<PathBuf>,
+    /// What the history looked like when the answers were kept: see [`Git::history_stamp`].
+    stamp: std::sync::Mutex<String>,
 }
 
 const MAX_ANSWERS: usize = 4096;
@@ -41,6 +45,8 @@ impl Git {
             dir: std::sync::OnceLock::new(),
             answers: Default::default(),
             max_answers: MAX_ANSWERS,
+            common_dir: std::sync::OnceLock::new(),
+            stamp: Default::default(),
         }
     }
 
@@ -298,6 +304,26 @@ impl Git {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
+    /// The times of the things that change the answer about a commit that stays the same: a deepened or unshallowed
+    /// clone (`shallow`: other parents), and replace refs (`refs/replace`, loose or in `packed-refs`: another commit).
+    fn history_stamp(&self) -> String {
+        let dir = match self.common_dir.get() {
+            Some(dir) => dir.clone(),
+            None => {
+                let Ok(out) = self.run(&["rev-parse", "--git-common-dir"]) else { return String::new() };
+                self.common_dir.get_or_init(|| self.repo.join(out.trim())).clone()
+            }
+        };
+        ["shallow", "packed-refs", "refs/replace"]
+            .iter()
+            .map(|name| match std::fs::metadata(dir.join(name)).and_then(|m| m.modified()) {
+                Ok(time) => format!("{time:?}"),
+                Err(_) => "-".to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("|")
+    }
+
     /// Like [`Git::run`], for a question about the commits `shas` that `args` name. The answer is kept when every one
     /// is a full SHA (a branch name or `HEAD` can move, so a question that names one is asked each time).
     fn run_by_sha(&self, args: &[&str], shas: &[&str]) -> Result<String, Error> {
@@ -305,6 +331,15 @@ impl Git {
             return self.run(args);
         }
         let key = args.join("\0");
+        let stamp = self.history_stamp();
+        {
+            // The history changed under the answers (a deepened clone, a replace ref): they are no longer true.
+            let mut kept = self.stamp.lock().expect("the stamp is not poisoned");
+            if *kept != stamp {
+                *kept = stamp;
+                self.answers.lock().expect("the answers are not poisoned").clear();
+            }
+        }
         if let Some(answer) = self.answers.lock().expect("the answers are not poisoned").get(&key) {
             return Ok(answer.clone());
         }
@@ -458,6 +493,7 @@ mod tests {
         git(&repo, &["commit", "-q", "-m", "B message\n\nbody"]);
         let second = git(&repo, &["rev-parse", "HEAD"]);
         let g = Git::new(&repo);
+        let _ = g.history_stamp(); // asks for the shared git folder, once
         let (parents, asked) = processes(|| g.parents(&second).expect("parents"));
         assert_eq!((parents.clone(), asked), (vec![first.clone()], 1));
         assert_eq!(processes(|| g.parents(&second).expect("parents")), (parents, 0), "the second time: no process");
@@ -517,5 +553,51 @@ mod tests {
         // The first answer went when the list started again: it is asked again, then kept.
         assert_eq!(processes(|| g.message(&shas[0]).expect("message")).1, 1);
         assert_eq!(processes(|| g.message(&shas[0]).expect("message")).1, 0);
+    }
+
+    /// A deepened clone has other parents for the same commit, and a replace ref shows another commit.
+    #[test]
+    fn the_answers_go_when_the_clone_is_deepened_or_a_commit_is_replaced() {
+        let (root, origin) = repo();
+        let first = git(&origin, &["rev-parse", "HEAD"]);
+        java(&origin, "B", "");
+        git(&origin, &["add", "."]);
+        git(&origin, &["commit", "-q", "-m", "B"]);
+        let tip = git(&origin, &["rev-parse", "HEAD"]);
+        let clone = root.path().join("clone");
+        git(root.path(), &["clone", "-q", "--depth=1", &format!("file://{}", origin.display()), "clone"]);
+        let g = Git::new(&clone);
+        assert_eq!(g.parents(&tip).expect("parents"), Vec::<String>::new(), "a shallow clone has no parent");
+        assert_eq!(processes(|| g.parents(&tip).expect("parents")).1, 0, "and the answer is kept");
+        git(&clone, &["fetch", "-q", "--unshallow"]);
+        assert_eq!(g.parents(&tip).expect("parents"), vec![first.clone()], "after the unshallow: the parent");
+
+        assert_eq!(g.message(&tip).expect("message").0, "B");
+        git(&origin, &["commit", "-q", "--allow-empty", "-m", "Other"]);
+        let other = git(&origin, &["rev-parse", "HEAD"]);
+        git(&clone, &["fetch", "-q", "origin", "HEAD"]);
+        git(&clone, &["replace", &tip, &other]);
+        assert_eq!(g.message(&tip).expect("message").0, "Other", "a replace ref shows another commit");
+        git(&clone, &["replace", "-d", &tip]);
+        assert_eq!(g.message(&tip).expect("message").0, "B", "and its removal brings the commit back");
+    }
+
+    /// The key holds the order of the commits, and only a full SHA is kept.
+    #[test]
+    fn the_key_has_the_order_of_the_commits_and_a_name_that_looks_like_a_sha_is_not_kept() {
+        let (_root, repo) = repo();
+        let first = git(&repo, &["rev-parse", "HEAD"]);
+        java(&repo, "B", "");
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "B"]);
+        let second = git(&repo, &["rev-parse", "HEAD"]);
+        let g = Git::new(&repo);
+        assert_eq!(g.changed_java(&first, &second).expect("changed"), "A m/src/main/java/p/B.java");
+        assert_eq!(g.changed_java(&second, &first).expect("changed"), "D m/src/main/java/p/B.java");
+        assert_eq!(g.ahead_behind(&first, &second).expect("ahead"), (0, 1));
+        assert_eq!(g.ahead_behind(&second, &first).expect("ahead"), (1, 0));
+        let short = &second[..12];
+        assert_eq!(processes(|| g.parents(short).expect("parents")).1, 1);
+        assert_eq!(processes(|| g.parents(short).expect("parents")).1, 1, "an abbreviated SHA is asked each time");
     }
 }
