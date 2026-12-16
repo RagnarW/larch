@@ -684,7 +684,7 @@ local commit, on every update; renames, parents and the push of the position 120
   of two commits is in the key, the limit, and the answers go after an unshallow and after `git replace`. A second
   live test does the same for kept snapshots (one `changed_java` for each). Nine changes to the code fail them.
 - Measured on the same clone (a live update, from the file write to a new `/api/timeline`): 2.0 s before, **1.5 s**
-  now (the first edit after a start takes 2.3 s: the caches are empty). The page was thought to need 0.4 s more: see
+  now. The page was thought to need 0.4 s more: see
   "The page" below.
 - Not done: the graph in place. Of the 240 ms for the snapshot, the resolve is 150 ms; listing the files and the
   facts lookup are 110 ms. An incremental resolve has to find the files whose names resolve to another type after a
@@ -694,4 +694,9 @@ local commit, on every update; renames, parents and the push of the position 120
   after the response of `/api/timeline` (layout 11 to 15 ms in the worker, render 3 ms, one frame 10 ms). The 0.4 s that
   the earlier test saw is the last DOM change, which is the end of the 240 ms move of the boxes and the fade-in of the
   edges after it. It is the animation, not a wait. No change to the page.
+- A warm-up for the first edit (measured 2026-12-16, same clone, an edit 20 s after the start, a new method each time):
+  the first edit takes 1.0 s and the next ones 1.55 s, with the daemon of git stopped before the start and with it
+  running. There is no cost of a first edit to remove. An earlier note said 2.3 s ("the caches are empty"); that edit
+  was made while the first build ran. The first build itself takes 10 s on this clone with a warm facts cache; a
+  faster start is a different job and is not planned.
 
