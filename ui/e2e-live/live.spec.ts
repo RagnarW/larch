@@ -7,7 +7,7 @@ import { build, cg, git, write, javaFile, halfDone } from '../../tests/scenarios
 // @ts-expect-error plain JavaScript modules shared with the contract tests
 import { startServer } from '../../tests/scenarios/server.mjs';
 
-// The UI on live servers over scenario repositories (test/scenarios). Each test starts its own server; no test may
+// The UI on live servers over scenario repositories (tests/scenarios). Each test starts its own server; no test may
 // raise a page error.
 type Server = { url: string; port: number; stop(): Promise<void>; timeline(): Promise<any> };
 

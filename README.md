@@ -101,7 +101,8 @@ cargo build --release
 `./check.sh` runs all checks in order and stops at the first failure: format, the UI type check and build, clippy,
 the build, `cargo test`, the contract tests, the live-mode tests and the Playwright tests. It takes about 3 minutes.
 It needs git 2.37 or later, and Chromium for Playwright once (`cd ui && npx playwright install chromium`). It must
-exit 0 before you send a change. GitHub runs it on each push and pull request.
+exit 0 before you send a change. GitHub runs it on each push and pull request, on Linux and on macOS: the file system
+monitor of git runs only on macOS and Windows, so its test skips on Linux.
 
 The contract tests (`tests/contract/`) run the binary on small git repositories that `tests/scenarios/build.mjs` builds
 with fixed commit SHAs, and a fake `gh` first on the PATH. They need no network. `LARCH_BIN` selects another binary

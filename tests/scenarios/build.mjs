@@ -28,13 +28,15 @@ export function gitEnv(extra = {}) {
   };
 }
 
+/** No call to git or to the binary may block a test for longer than this: it fails with an error instead of hanging. */
+const LIMIT_MS = 120_000;
 let clock = 0;
 /** Runs git in dir. A commit gets the next fixed date, so SHAs repeat between runs. */
 export function git(dir, ...args) {
   const date = `2026-01-01T00:${String(clock).padStart(2, '0')}:00Z`;
   if (args[0] === 'commit') clock++;
   return execFileSync('git', ['-C', dir, ...args], {
-    env: gitEnv({ GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date }), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    env: gitEnv({ GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date }), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: LIMIT_MS,
   }).trim();
 }
 
@@ -49,7 +51,7 @@ export function cacheEnv(folder) {
 /** Runs the larch binary in dir, with the cache in the folder next to dir. Returns { code, out, err }. */
 export function cg(dir, ...args) {
   const env = gitEnv({ ...cacheEnv(join(dirname(dir), '.cache')) });
-  const r = spawnSync(BIN, args, { cwd: dir, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const r = spawnSync(BIN, args, { cwd: dir, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: LIMIT_MS });
   if (r.error) throw r.error;
   return { code: r.status ?? 1, out: r.stdout, err: r.stderr };
 }
@@ -119,8 +121,8 @@ function baseRepo(root, name) {
   git(seed, 'add', '.');
   git(seed, 'commit', '-q', '-m', 'Base code');
   mkdirSync(dirname(origin), { recursive: true });
-  execFileSync('git', ['clone', '-q', '--bare', seed, origin], { env: gitEnv() });
-  execFileSync('git', ['clone', '-q', origin, work], { env: gitEnv() });
+  execFileSync('git', ['clone', '-q', '--bare', seed, origin], { env: gitEnv(), timeout: LIMIT_MS });
+  execFileSync('git', ['clone', '-q', origin, work], { env: gitEnv(), timeout: LIMIT_MS });
   rmSync(seed, { recursive: true, force: true });
   return work;
 }
@@ -188,7 +190,7 @@ export const SCENARIOS = {
       'public class $ { org.example.core.Store store; org.example.core.Cache cache; }', 'The service uses the cache');
     const other = join(root, `.other-${dir}`);
     rmSync(other, { recursive: true, force: true });
-    execFileSync('git', ['clone', '-q', join(root, 'github.com/test', dir + '.git'), other], { env: gitEnv() });
+    execFileSync('git', ['clone', '-q', join(root, 'github.com/test', dir + '.git'), other], { env: gitEnv(), timeout: LIMIT_MS });
     change(other, 'feat/c', 'origin/feat/b', 'org.example.core.Index', 'public class $ { Store store; Cache cache; }',
       'Index the store');
     change(other, 'feat/s', 'origin/feat/b', 'org.example.core.Stats', 'public class $ { Cache cache; }', 'Count hits');

@@ -44,7 +44,7 @@ const EDGE = { id: 'e1', op: 'edge', from: 'org.example.app.Service', to: 'org.e
 
 test('usage errors exit 2 with the usage text', () => {
   for (const args of [[], ['frob'], ['index', '--repo', repo], ['changes', '--repo', repo, '--from', 'HEAD'],
-    ['golden', '--golden', 'x.json'], ['proposal', 'save', '--repo', repo]]) {
+    ['serve', '--timeline', 'a.json', '--repo', repo], ['proposal', 'save', '--repo', repo]]) {
     const r = cg(repo, ...args);
     assert.equal(r.code, 2, `${args.join(' ')}: ${r.err}`);
     assert.match(r.err, /usage:/i, args.join(' '));
@@ -271,7 +271,10 @@ test('proposal commands at the same time lose no version', async () => {
   // A command waits while another holds the lock (<proposals>/<name>.lock).
   writeFileSync(join(repo, TOOL_DIR, 'proposals/race.lock'), '');
   const waiting = cgAsync(repo, 'proposal', ...p('save', '--file', file, '--note', 'waits'));
+  let done = false;
+  void waiting.then(() => { done = true; });
   await new Promise(resolve => setTimeout(resolve, 2000));
+  assert.ok(!done, 'the command is still waiting for the lock');
   assert.ok(!existsSync(join(raceDir, 'v011.json')), 'no version while the lock is held');
   rmSync(join(repo, TOOL_DIR, 'proposals/race.lock'));
   assert.equal((await waiting).code, 0);

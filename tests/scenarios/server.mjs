@@ -113,9 +113,11 @@ export async function startServer(repo, options = {}) {
       if (proc.exitCode === null) {
         try { process.kill(-proc.pid, 'SIGTERM'); } catch { /* already gone */ }
         await new Promise(r => { proc.once('exit', r); setTimeout(r, 5000); });
+        // A server that does not end on SIGTERM would keep the pipes of the test open, and the test run with them.
+        if (proc.exitCode === null) { try { process.kill(-proc.pid, 'SIGKILL'); } catch { /* gone just now */ } }
       }
       try {
-        execFileSync('git', ['-C', repo, 'fsmonitor--daemon', 'stop'], { env: gitEnv(), stdio: 'ignore' });
+        execFileSync('git', ['-C', repo, 'fsmonitor--daemon', 'stop'], { env: gitEnv(), stdio: 'ignore', timeout: 15_000 });
       } catch { /* no daemon */ }
     },
   };
