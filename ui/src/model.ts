@@ -156,6 +156,7 @@ export interface View {
   refactorMoves: number;   // refactoring moves in this range (shown only with the toggle, never capped)
   testView: boolean;       // tests get their own package boxes, above the classes that they use
   unitTests: number;       // changed unit tests in this range (test view), shown or not
+  untested: number;        // changed production classes that no shown test uses directly (test view, hidden)
 }
 
 /** An integration test: its name ends in IT, or its module is an integration test module. */
@@ -320,8 +321,26 @@ export function computeView(data: Data, spec: Spec, toggles: Toggles, relatedLim
     const muted = change !== 'same' && (refactorTargets.has(s) || refactorTargets.has(t));
     edges.push({ s, t, change, bits: a ?? b ?? 0, muted });
   }
-  return { spec, nodes, edges, hiddenRelated: Math.max(0, real.length - relatedLimit), refactorMoves: moves.length,
-    testView: toggles.testView, unitTests: units.size };
+  // The test view keeps only the production classes that a shown test uses directly. The tests reach most other
+  // classes of the change only through a test harness, 3 to 5 steps away, where almost everything is reachable.
+  let untested = 0, shownEdges = edges;
+  if (toggles.testView) {
+    const used = new Set<number>();
+    for (const e of edges) {
+      const ts = nodes.get(e.s)!.t.test, tt = nodes.get(e.t)!.t.test;
+      if (ts && !tt) used.add(e.t);
+      if (tt && !ts) used.add(e.s);
+    }
+    for (const [id, n] of [...nodes]) {
+      if (n.t.test || used.has(id)) continue;
+      if (n.role === 'touched') untested++;
+      nodes.delete(id);
+    }
+    shownEdges = edges.filter(e => nodes.has(e.s) && nodes.has(e.t));
+  }
+  return { spec, nodes, edges: shownEdges,
+    hiddenRelated: toggles.testView ? 0 : Math.max(0, real.length - relatedLimit), refactorMoves: moves.length,
+    testView: toggles.testView, unitTests: units.size, untested };
 }
 
 /** PR numbers whose commits change the type, in stack order. */

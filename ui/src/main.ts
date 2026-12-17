@@ -522,6 +522,7 @@ function renderSummary() {
     + `<div class="label">${s.url ? `<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.label)}</a>` : esc(s.label)}</div>`
     + `<div class="stats">${plural(touched.length, 'changed class', 'changed classes')} in ${plural(tpk.size, 'package')}
       and ${plural(tmod.size, 'module')} · ${plural(rel, 'related type')} · ${ctx} context${hiddenPkgs ? ` (${hiddenPkgs} context-only package${hiddenPkgs === 1 ? '' : 's'} hidden)` : ''}</div>`
+    + (v.untested ? `<div class="stats">${plural(v.untested, 'changed production class', 'changed production classes')} that these tests do not use directly (hidden)</div>` : '')
     + (v.hiddenRelated ? `<button type="button" class="link" id="more">+${Math.min(RELATED_STEP, v.hiddenRelated)} more related types (${v.hiddenRelated} hidden)</button>` : '');
   $('more')?.addEventListener('click', () => { state.relatedLimit += RELATED_STEP; void update(); });
   const refactor = $<HTMLInputElement>('t-moves');

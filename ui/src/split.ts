@@ -79,5 +79,5 @@ export function union(a: View, b: View): View {
     const k = e.s + '>' + e.t, f = edges.get(k);
     if (!f || (f.change === 'same' && e.change !== 'same')) edges.set(k, e);
   }
-  return { spec: a.spec, nodes, edges: [...edges.values()], hiddenRelated: 0, refactorMoves: 0, testView: a.testView, unitTests: a.unitTests };
+  return { spec: a.spec, nodes, edges: [...edges.values()], hiddenRelated: 0, refactorMoves: 0, testView: a.testView, unitTests: a.unitTests, untested: a.untested };
 }
