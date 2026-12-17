@@ -67,9 +67,9 @@ export interface Graph {
 export interface Overrides { pkg: Map<string, boolean>; mod: Map<string, boolean> }
 
 export const ORDER: ClassKey[] = ['ADDED', 'MOVED', 'SIG', 'BODY', 'REMOVED', 'ghost', 'NEWLY_USED', 'USE_MOVED',
-  'NO_LONGER_USED', 'REFACTOR_MOVE', 'context'];
+  'NO_LONGER_USED', 'context'];
 const CHANGED: ClassKey[] = ['ADDED', 'MOVED', 'SIG', 'BODY', 'REMOVED'];
-const USED: ClassKey[] = ['NEWLY_USED', 'NO_LONGER_USED', 'USE_MOVED', 'REFACTOR_MOVE'];
+const USED: ClassKey[] = ['NEWLY_USED', 'NO_LONGER_USED', 'USE_MOVED'];
 export const countOf = (counts: Partial<Record<ClassKey, number>>, keys: ClassKey[]) =>
   keys.reduce((s, k) => s + (counts[k] ?? 0), 0);
 export const changedCount = (c: Partial<Record<ClassKey, number>>) => countOf(c, CHANGED);
@@ -105,7 +105,7 @@ export interface Shape { open: Set<string>; modClosed: Set<string> }
 
 /** Builds the graph of a view. With {@code shape}, the open and closed boxes come from it, not from the level. */
 export function buildGraph(data: Data, view: View, lod: Lod, ov: Overrides, showContextPkgs: boolean,
-                           showMoves: boolean, shape?: Shape): Graph {
+                           shape?: Shape): Graph {
   const pkgs = new Map<string, PkgNode>();
   const classes = new Map<string, ClassNode>();
   const pkgFor = (t: TypeInfo) => {
@@ -194,7 +194,7 @@ export function buildGraph(data: Data, view: View, lod: Lod, ov: Overrides, show
     }
     g.items.push(e);
     if (e.change === 'moved') g.moved++;
-    else if (e.muted && !showMoves) g.quiet++;
+    else if (e.muted) g.quiet++;
     else g[e.change]++;
   }
   const isClass = (id: string) => id.startsWith('C:') || id.startsWith('G:');

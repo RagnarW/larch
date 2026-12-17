@@ -127,7 +127,7 @@ export interface ProposalSection {
 export interface Spec { key: string; from: number; to: number; label: string; url?: string }
 
 /** test: test classes, in the production view. prod, unit: production classes and unit tests, in the test view. testView: the test view, with tests on top and the classes that they use beneath (a spike). */
-export interface Toggles { prod: boolean; test: boolean; unit: boolean; ctx: boolean; moves: boolean; testView: boolean }
+export interface Toggles { prod: boolean; test: boolean; unit: boolean; ctx: boolean; testView: boolean }
 
 export type NodeRole = 'touched' | 'related' | 'context';
 
@@ -153,7 +153,6 @@ export interface View {
   nodes: Map<number, ViewNode>;
   edges: ViewEdge[];
   hiddenRelated: number;   // related types not shown because of the cap
-  refactorMoves: number;   // refactoring moves in this range (shown only with the toggle, never capped)
   testView: boolean;       // tests get their own package boxes, above the classes that they use
   unitTests: number;       // changed unit tests in this range (test view), shown or not; Unit tests off also hides
                            // the test helpers that only unit tests use
@@ -314,9 +313,10 @@ export function computeView(data: Data, spec: Spec, toggles: Toggles, relatedLim
   const touchedIds = new Set(net.keys());
   const candidates = selection.related.filter(r =>
     [...r.startedBy, ...r.stoppedBy].some(id => touchedIds.has(id)) && visible(types[r.type]) && !nodes.has(r.type));
+  // A use that only moved by refactoring is noise: it is not shown, and an edge to it is muted when the class is on
+  // the map for another reason (as context, or because a test uses it).
   const real = candidates.filter(r => r.state !== 'REFACTOR_MOVE');
-  const moves = candidates.filter(r => r.state === 'REFACTOR_MOVE');
-  for (const r of [...real.slice(0, relatedLimit), ...(toggles.moves ? moves : [])]) {
+  for (const r of real.slice(0, relatedLimit)) {
     nodes.set(r.type, { t: types[r.type], role: 'related', state: r.state, score: r.score,
       startedBy: r.startedBy.map(i => types[i]), stoppedBy: r.stoppedBy.map(i => types[i]) });
   }
@@ -381,7 +381,7 @@ export function computeView(data: Data, spec: Spec, toggles: Toggles, relatedLim
     shownEdges = edges.filter(e => nodes.has(e.s) && nodes.has(e.t));
   }
   return { spec, nodes, edges: shownEdges,
-    hiddenRelated: toggles.testView ? 0 : Math.max(0, real.length - relatedLimit), refactorMoves: moves.length,
+    hiddenRelated: toggles.testView ? 0 : Math.max(0, real.length - relatedLimit),
     testView: toggles.testView, unitTests: units.size, untested };
 }
 

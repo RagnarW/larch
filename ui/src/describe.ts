@@ -6,10 +6,9 @@ export const CHANGE_LABEL: Record<string, string> = {
 };
 export const STATE_LABEL: Record<string, string> = {
   NEWLY_USED: 'newly used', NO_LONGER_USED: 'no longer used', USE_MOVED: 'use moved',
-  REFACTOR_MOVE: 'use moved by refactoring',
 };
 export const BAR_KEYS: ClassKey[] = ['ADDED', 'MOVED', 'SIG', 'BODY', 'REMOVED', 'ghost', 'NEWLY_USED', 'USE_MOVED',
-  'NO_LONGER_USED', 'REFACTOR_MOVE', 'context'];
+  'NO_LONGER_USED', 'context'];
 
 export function summaryText(counts: Partial<Record<ClassKey, number>>): string {
   const n = (k: ClassKey) => counts[k] ?? 0;
@@ -22,7 +21,6 @@ export function summaryText(counts: Partial<Record<ClassKey, number>>): string {
   if (n('NEWLY_USED')) parts.push(`${n('NEWLY_USED')} newly used`);
   if (n('NO_LONGER_USED')) parts.push(`${n('NO_LONGER_USED')} no longer used`);
   if (n('USE_MOVED')) parts.push(`${n('USE_MOVED')} use moved`);
-  if (n('REFACTOR_MOVE')) parts.push(`${n('REFACTOR_MOVE')} refactoring move${n('REFACTOR_MOVE') === 1 ? '' : 's'}`);
   if (n('context')) parts.push(`${n('context')} context`);
   return parts.join(' · ') || 'no changes';
 }

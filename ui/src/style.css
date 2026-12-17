@@ -189,7 +189,6 @@ button.link:hover { text-decoration: underline; }
 .chip.k-NEWLY_USED { border: 2px solid var(--related); background: var(--card); }
 .chip.k-NO_LONGER_USED { border: 2px dashed var(--related); background: var(--card); }
 .chip.k-USE_MOVED { border: 2px solid var(--related); background: var(--related-soft); }
-.chip.k-REFACTOR_MOVE { border: 2px dotted var(--related); background: var(--card); opacity: 0.6; }
 .chip.k-context { background: var(--context); }
 .chip.test { transform: rotate(45deg) scale(0.85); border-radius: 1px; }
 .lg-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px 10px; font-size: 12px; }
@@ -243,7 +242,6 @@ svg.map text { font-family: var(--font); }
 .dot.k-NEWLY_USED { fill: var(--card); stroke: var(--related); }
 .dot.k-NO_LONGER_USED { fill: var(--card); stroke: var(--related); stroke-dasharray: 2 1.5; }
 .dot.k-USE_MOVED { fill: var(--related-soft); stroke: var(--related); }
-.dot.k-REFACTOR_MOVE { fill: var(--card); stroke: var(--related); stroke-dasharray: 1 1.5; opacity: 0.6; }
 .dot.k-context { fill: var(--context); }
 
 .edge { cursor: pointer; }
@@ -276,7 +274,6 @@ svg.map.dense .edge.s-quiet .line { opacity: 0.3; }
 .cls.r-related text { fill: var(--related-text); font-weight: 500; }
 .cls.k-NO_LONGER_USED .body { stroke-dasharray: 4 3; }
 .cls.k-USE_MOVED .body { fill: var(--related-soft); stroke-width: 2.6; }
-.cls.k-REFACTOR_MOVE .body { stroke-dasharray: 1.5 2.5; opacity: 0.7; }
 .cls.r-context .body { fill: var(--ctx-fill); stroke: var(--ctx-line); stroke-width: 1; }
 .cls.r-context text { fill: var(--muted); font-size: 11px; font-weight: 400; }
 .cls.r-ghost .body { fill: var(--card); stroke: var(--moved); stroke-width: 1.5; stroke-dasharray: 4 3; }

@@ -28,7 +28,7 @@ const state = {
   listed: null as number | null,  // the version whose items the Plan part lists, when it is the version on the map
   mode: 'upto' as Mode,       // 'upto': PR base → pos; 'commit': pos-1 → pos
   lod: 'auto' as Lod,
-  toggles: { prod: true, test: false, unit: true, ctx: false, moves: false, testView: false } as Toggles,
+  toggles: { prod: true, test: false, unit: true, ctx: false, testView: false } as Toggles,
   split: false,               // Plan view: the plan and the code of its branch side by side (#compare)
   relatedLimit: RELATED_STEP,
   picked: null as Picked,
@@ -165,13 +165,13 @@ async function update(anchor?: string) {
     vd = m.data;
     const [plan, code] = shareContext(computeView(vd, spec(), state.toggles, state.relatedLimit),
       m.remap(computeView(branchData!, wholeSpec(branchData!), state.toggles, state.relatedLimit)));
-    whole = buildGraph(vd, union(plan, code), state.lod, state.ov, state.toggles.ctx, state.toggles.moves);
+    whole = buildGraph(vd, union(plan, code), state.lod, state.ov, state.toggles.ctx);
     const shape = { open: whole.open, modClosed: whole.modClosed };
-    g = buildGraph(vd, plan, state.lod, state.ov, state.toggles.ctx, state.toggles.moves, shape);
-    gCode = buildGraph(vd, code, state.lod, state.ov, state.toggles.ctx, state.toggles.moves, shape);
+    g = buildGraph(vd, plan, state.lod, state.ov, state.toggles.ctx, shape);
+    gCode = buildGraph(vd, code, state.lod, state.ov, state.toggles.ctx, shape);
   } else {
     g = whole = buildGraph(data, computeView(data, spec(), state.toggles, state.relatedLimit), state.lod, state.ov,
-      state.toggles.ctx, state.toggles.moves);
+      state.toggles.ctx);
   }
   let l;
   try {
@@ -525,10 +525,6 @@ function renderSummary() {
     + (v.untested ? `<div class="stats">${plural(v.untested, 'changed production class', 'changed production classes')} that these tests do not use directly (hidden)</div>` : '')
     + (v.hiddenRelated ? `<button type="button" class="link" id="more">+${Math.min(RELATED_STEP, v.hiddenRelated)} more related types (${v.hiddenRelated} hidden)</button>` : '');
   $('more')?.addEventListener('click', () => { state.relatedLimit += RELATED_STEP; void update(); });
-  const refactor = $<HTMLInputElement>('t-moves');
-  refactor.disabled = v.refactorMoves === 0;
-  $('t-moves-label').textContent = v.refactorMoves === 0 ? 'Refactoring moves (none here)' : `Refactoring moves (${v.refactorMoves})`;
-  refactor.parentElement!.classList.toggle('disabled', refactor.disabled);
   const unit = $<HTMLInputElement>('t-unit');
   unit.disabled = v.unitTests === 0;
   $('t-unit-label').textContent = v.unitTests === 0 ? 'Unit tests (none here)' : `Unit tests (${v.unitTests})`;
@@ -963,7 +959,7 @@ function showOnMap(v: StepView) {
   const d = data!;
   state.lod = 'classes';
   state.ov.pkg.clear(); state.ov.mod.clear();
-  const g = buildGraph(d, computeView(data!, spec(), state.toggles, state.relatedLimit), state.lod, state.ov, state.toggles.ctx, state.toggles.moves);
+  const g = buildGraph(d, computeView(data!, spec(), state.toggles, state.relatedLimit), state.lod, state.ov, state.toggles.ctx);
   const shown = [...v.resolved.values()].map(t => g.classes.get('C:' + t))
     .filter((c): c is ClassNode => !!c?.pkg.visible);
   for (const c of shown) {
@@ -1015,7 +1011,6 @@ function writeHash() {
   if (!state.toggles.unit) parts.push('unit=0');
   if (state.toggles.test) parts.push('tests=1');
   if (state.toggles.ctx) parts.push('ctx=1');
-  if (state.toggles.moves) parts.push('moves=1');
   if (splitOn()) parts.push('compare');
   if (state.view === 'flow' && state.flow) parts.push('view=flow', 'flow=' + encodeURIComponent(state.flow));
   if (state.proposal) parts.push('proposal=' + encodeURIComponent(state.proposal));
@@ -1050,14 +1045,14 @@ function applyHash() {
   if (state.view === 'flow' && !flowEntry()) state.flow = flowChoices()[0]?.flow.id ?? null;
   const lod = h.get('lod');
   state.lod = lod === 'modules' || lod === 'packages' || lod === 'classes' ? lod : 'auto';
-  Object.assign(state.toggles, { testView: h.get('persp') === 'tests', prod: h.get('prod') !== '0', unit: h.get('unit') !== '0', test: h.get('tests') === '1', ctx: h.get('ctx') === '1', moves: h.get('moves') === '1' });
+  Object.assign(state.toggles, { testView: h.get('persp') === 'tests', prod: h.get('prod') !== '0', unit: h.get('unit') !== '0', test: h.get('tests') === '1', ctx: h.get('ctx') === '1' });
   state.split = h.has('compare');
   syncToggles();
   state.ov.pkg.clear(); state.ov.mod.clear();
   const names = (k: string) => (h.get(k) ?? '').split(',').filter(Boolean);
   if (['open', 'closed', 'mopen', 'mclosed'].some(k => h.has(k))) {
     const view = computeView(data!, spec(), state.toggles, state.relatedLimit);
-    const g = buildGraph(d, view, state.lod, state.ov, state.toggles.ctx, state.toggles.moves);
+    const g = buildGraph(d, view, state.lod, state.ov, state.toggles.ctx);
     // A name with the suffix ~tests names only the box of the tests of a package, a name without it only the other box.
     const matches = (p: { name: string; short: string; module: number; test: boolean }, w: string) => {
       if (w.endsWith('~tests') !== p.test) return false;
@@ -1090,7 +1085,6 @@ function syncToggles() {
   document.querySelectorAll<HTMLButtonElement>('#persp button').forEach(b =>
     b.classList.toggle('cur', (b.dataset.persp === 'tests') === state.toggles.testView));
   $<HTMLInputElement>('t-ctx').checked = state.toggles.ctx;
-  $<HTMLInputElement>('t-moves').checked = state.toggles.moves;
 }
 
 // ---------------------------------------------------------------- data, server status and live updates
@@ -1224,7 +1218,7 @@ async function refresh() {
 // ---------------------------------------------------------------- controls and keys
 
 function setupControls() {
-  for (const [id, key] of [['t-prod', 'prod'], ['t-test', 'test'], ['t-unit', 'unit'], ['t-ctx', 'ctx'], ['t-moves', 'moves']] as const) {
+  for (const [id, key] of [['t-prod', 'prod'], ['t-test', 'test'], ['t-unit', 'unit'], ['t-ctx', 'ctx']] as const) {
     $<HTMLInputElement>(id).addEventListener('change', e => {
       state.toggles[key] = (e.target as HTMLInputElement).checked;
       void update();

@@ -49,7 +49,7 @@ function timeline(s: Spec): Data {
 }
 
 const SPEC = { key: 'pr:1', from: 0, to: 1, label: '#1' };
-const PRODUCTION: Toggles = { prod: true, test: false, unit: true, ctx: false, moves: false, testView: false };
+const PRODUCTION: Toggles = { prod: true, test: false, unit: true, ctx: false, testView: false };
 const TESTS: Toggles = { ...PRODUCTION, testView: true };
 
 function view(d: Data, toggles: Toggles, relatedLimit = 12, range = { from: 0, to: 1 }) {
@@ -141,6 +141,21 @@ test('the production view caps the related classes', () => {
   const { v, names } = view(d, PRODUCTION, 1);
   assert.equal(v.hiddenRelated, 1);
   assert.ok(names.includes('Pricing') !== names.includes('Rates'));
+});
+
+test('a use that only moved by refactoring is not shown, and an edge to it is muted', () => {
+  // Moved is a refactoring move: not shown and not counted as hidden. Shared is one too, but it is on the map as
+  // context: the new edge to it is muted.
+  const d = timeline({
+    types: ['core:a.Cache', 'core:a.Moved', 'core:a.Shared'], changed: ['Cache'],
+    edges: [['Cache>Moved', { from: 1 }], ['Cache>Shared', { from: 1 }]],
+    related: [['Moved', 'REFACTOR_MOVE'], ['Shared', 'REFACTOR_MOVE']], context: ['Shared'],
+  });
+  const { v, names } = view(d, PRODUCTION);
+  assert.deepEqual(names, ['Cache', 'Shared']);
+  assert.equal(v.nodes.get(2)!.role, 'context');
+  assert.equal(v.hiddenRelated, 0);
+  assert.deepEqual(v.edges.map(e => [e.t, e.change, e.muted]), [[2, 'added', true]]);
 });
 
 // ---------------------------------------------------------------- the test view

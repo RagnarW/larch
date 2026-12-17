@@ -110,7 +110,7 @@ test('the test view and the checkboxes of each view', async ({ page }) => {
   // The production view: no Production classes checkbox, and the tests only with Test classes.
   await page.goto(base + '#pr=101&lod=classes&noanim');
   await expect(cur).toHaveText('Production');
-  await expectRows(['Test classes', 'Context-only packages', 'Refactoring moves (none here)']);
+  await expectRows(['Test classes', 'Context-only packages']);
   await expect(page.locator('#canvas .cls.test')).toHaveCount(0);
   await page.check('#t-test');
   await expect(page.locator('#canvas .cls.test')).toHaveCount(2);
@@ -120,7 +120,7 @@ test('the test view and the checkboxes of each view', async ({ page }) => {
   // The test view: its own checkboxes, the tests in their own box, and only the classes that they use.
   await page.click('#persp button[data-persp=tests]');
   await expect(cur).toHaveText('Tests');
-  await expectRows(['Production classes', 'Unit tests (2)', 'Context-only packages', 'Refactoring moves (none here)']);
+  await expectRows(['Production classes', 'Unit tests (2)', 'Context-only packages']);
   await expect(page.locator('#canvas .cls')).toHaveCount(6);
   await expect.poll(classes).toEqual(['Clock', 'OrderCache', 'OrderCacheTest', 'OrderService', 'OrderServiceTest', 'Pricing']);
   await expect.poll(pkgs).toEqual(['core', 'core · tests']);
@@ -152,7 +152,7 @@ test('the test view and the checkboxes of each view', async ({ page }) => {
   // Back to the production view: its own checkboxes, with Test classes still on after the reload. The test view
   // checkboxes are back at their defaults, so the hash has no key of the test view.
   await page.click('#persp button[data-persp=prod]');
-  await expectRows(['Test classes', 'Context-only packages', 'Refactoring moves (none here)']);
+  await expectRows(['Test classes', 'Context-only packages']);
   await expect(page.locator('#t-test')).toBeChecked();
   await expect.poll(pkgs).toEqual(['core']);
   const h = await hash();
