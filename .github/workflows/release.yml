@@ -1,0 +1,92 @@
+name: release
+
+# A tag vX.Y.Z builds the binary for each platform and makes a GitHub release with the archives. The tag must be the
+# version in Cargo.toml and in the plugin manifest. Run by hand (Actions, "Run workflow"), it is a dry run: it builds
+# and keeps the archives as run artifacts, and makes no release.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag, Cargo.toml and the plugin manifest have the same version
+        run: |
+          cargo=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          plugin=$(node -p 'require("./plugin/.claude-plugin/plugin.json").version')
+          echo "Cargo.toml $cargo, plugin $plugin, ref $GITHUB_REF_NAME"
+          [ "$cargo" = "$plugin" ] || { echo "Cargo.toml and plugin.json differ"; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$cargo" ]; then
+            echo "the tag $GITHUB_REF_NAME is not v$cargo"; exit 1
+          fi
+
+  check:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux builds on the oldest supported runner, so the binary runs on older glibc versions as well.
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { target: x86_64-apple-darwin, os: macos-latest }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Build the UI, which the binary embeds
+        run: cd ui && npm ci --no-audit --no-fund && npm run build
+      - name: Build the binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Pack the archive
+        shell: bash
+        run: |
+          name=larch-${GITHUB_REF_NAME}-${{ matrix.target }}
+          mkdir -p "dist/$name"
+          cp "target/${{ matrix.target }}/release/larch" LICENSE NOTICE README.md "dist/$name/"
+          cp ui/dist/THIRD-PARTY.txt "dist/$name/THIRD-PARTY-UI.txt"
+          node scripts/rust-notices.mjs ${{ matrix.target }} "dist/$name/THIRD-PARTY-RUST.txt"
+          if [ "${{ matrix.target }}" != x86_64-apple-darwin ]; then "dist/$name/larch" --version; fi
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          cd dist && shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*.tar.gz*
+          if-no-files-found: error
+
+  # In a dry run this job only fetches and lists the archives, so the path to a release is tested as well.
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - run: ls -l dist && cd dist && shasum -a 256 -c *.sha256
+      - name: Make the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes

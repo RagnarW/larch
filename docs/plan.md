@@ -337,6 +337,12 @@ the size of the change; a click opens or closes a module or a package.
 - **`./check.sh` and CI:** `check.sh` runs the checks in order and stops at the first failure (format, UI build, clippy,
   release build, `cargo test`, the contract tests, the live-mode test alone, Playwright). A GitHub Actions workflow
   (`.github/workflows/ci.yml`) runs it on each push to `main` and on each pull request.
+- **Releases:** a tag `vX.Y.Z` runs `.github/workflows/release.yml`: it checks that the tag, `Cargo.toml` and the plugin
+  manifest have the same version, runs the checks, builds the binary for Linux (x86-64 and ARM, on Ubuntu 22.04 for an
+  older glibc) and macOS (Apple silicon and x86-64), and makes a GitHub release with one archive and its SHA-256 for
+  each. An archive holds the binary, `LICENSE`, `NOTICE`, the README, the notices of the UI packages and the notices of
+  the Rust crates (`scripts/rust-notices.mjs`: the crates of the binary for that target, with their license files).
+  Run by hand, the workflow is a dry run: it builds and keeps the archives as artifacts, and makes no release.
 - **Contract tests** (`tests/contract/*.test.mjs`) run the binary black-box on scenario repos (`tests/scenarios/`, fixed
   SHAs, a fake `gh`): the CLI and its exit codes, the HTTP API and its refusals, live mode (edit, snapshot, commit,
   branch switch), stack discovery, `serve --timeline`, and the plugin files. `ui/e2e-live/` runs the UI on the same

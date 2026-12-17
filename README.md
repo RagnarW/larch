@@ -32,7 +32,18 @@ The plan is in [docs/plan.md](docs/plan.md).
 
 ## Install
 
-You need Rust (the build only) and Node.js 22 or later. Build once, and again after each pull:
+Download the archive for your platform from the [releases](https://github.com/RagnarW/larch/releases) (macOS and
+Linux, on Apple silicon, ARM or x86-64), unpack it, and put `larch` on your PATH:
+
+```sh
+tar -xzf larch-vX.Y.Z-aarch64-apple-darwin.tar.gz
+cp larch-vX.Y.Z-aarch64-apple-darwin/larch ~/.local/bin/
+```
+
+The archive also holds the license of Larch and the licenses of the code that the binary holds. On macOS, a binary from
+a download may be blocked the first time; `xattr -d com.apple.quarantine ~/.local/bin/larch` allows it.
+
+Or build it yourself. You need Rust (the build only) and Node.js 22 or later. Build once, and again after each pull:
 
 ```sh
 (cd ui && npm ci && npm run build)   # the UI, which the binary embeds
@@ -66,12 +77,13 @@ config does not change. `git fsmonitor--daemon stop` stops it.
 The Claude Code plugin gives Claude the proposal skill in every repository. In Claude Code:
 
 ```
-/plugin marketplace add /path/to/larch
+/plugin marketplace add RagnarW/larch
 /plugin install larch@larch
 ```
 
 The skill tells Claude to run `larch proposal guide`, which holds the working rules, the format and the commands.
-After a change to the skill, run `/plugin marketplace update larch`.
+After an update of Larch, run `/plugin marketplace update larch`. For a checkout of your own, give its folder to
+`/plugin marketplace add` instead.
 
 ### Snapshots at the end of each Claude Code turn (optional)
 
