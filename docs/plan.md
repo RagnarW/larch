@@ -699,4 +699,12 @@ local commit, on every update; renames, parents and the push of the position 120
   running. There is no cost of a first edit to remove. An earlier note said 2.3 s ("the caches are empty"); that edit
   was made while the first build ran. The first build itself takes 10 s on this clone with a warm facts cache; a
   faster start is a different job and is not planned.
+- The start (measured 2026-12-17, same clone, 16 positions, 1,148 types): with a warm facts cache, `serve` serves
+  after 9 to 11 s, using 7.4 s of CPU; with an empty facts cache after 13.9 s, using 33.6 s of CPU (the parse runs on
+  all cores, so it adds only 3 s). The warm start, by a sample and a trace of git: the resolve of the whole tree about
+  2.5 s; for each of the 16 positions one `ls-tree` (0.8 s in all, 1.2 s with the file list), one `diff -M` and one
+  `rev-list --parents` (about 1 s with their parsing); the selections 0.5 s; the first check of the working tree
+  (`add -A` 1.1 s, `status` 0.9 s, with the daemon not yet running). Ways to a faster start, not planned: one
+  `git log` for all positions instead of three calls each (about 1 to 1.5 s), and a stored graph keyed by the tree
+  (about 2.5 s on a restart, with the risk of a stale graph after a change to the resolver).
 
