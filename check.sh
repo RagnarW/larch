@@ -39,6 +39,7 @@ live_tests() {
 
 step "format" cargo fmt --check
 step "UI type check and build" ui_build
+step "UI unit tests" bash -c "cd ui && node --test --test-reporter=dot test/*.test.ts"
 step "clippy" cargo clippy --workspace --all-targets -- -D warnings
 step "build the binary" cargo build --release
 step "cargo tests" cargo test --workspace

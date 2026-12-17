@@ -1007,9 +1007,10 @@ function writeHash() {
   add('mopen', list(state.ov.mod, true).map(modShort));
   add('mclosed', list(state.ov.mod, false).map(modShort));
   if (state.toggles.testView) parts.push('persp=tests');
-  if (state.toggles.testView && !state.toggles.prod) parts.push('prod=0');
-  if (state.toggles.testView && !state.toggles.unit) parts.push('unit=0');
-  if (!state.toggles.testView && state.toggles.test) parts.push('tests=1');
+  // The keys of both views, so that a reload restores the checkboxes of the view that is not shown as well.
+  if (!state.toggles.prod) parts.push('prod=0');
+  if (!state.toggles.unit) parts.push('unit=0');
+  if (state.toggles.test) parts.push('tests=1');
   if (state.toggles.ctx) parts.push('ctx=1');
   if (state.toggles.moves) parts.push('moves=1');
   if (splitOn()) parts.push('compare');

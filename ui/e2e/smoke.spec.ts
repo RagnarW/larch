@@ -89,3 +89,85 @@ test('the binary serves the licenses of the bundled packages', async ({ request 
   const text = await r.text();
   for (const name of ['elkjs', 'd3-selection', 'd3-zoom', 'Eclipse Public License']) expect(text).toContain(name);
 });
+
+// The Production | Tests control and the checkboxes of each view. #101 changes OrderCache and OrderService and their
+// unit tests OrderCacheTest and OrderServiceTest; #102 changes no test.
+test('the test view and the checkboxes of each view', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('console', m => {
+    if (m.type() === 'error' && !m.location().url.endsWith('/api/status')) errors.push(m.text());
+  });
+  page.on('pageerror', e => errors.push(e.message));
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  const rows = () => page.locator('.controls label:visible');
+  const expectRows = (want: string[]) =>
+    expect.poll(async () => (await rows().allInnerTexts()).map(t => t.trim())).toEqual(want);
+  const classes = async () => (await page.locator('#canvas .cls text').allTextContents()).sort();
+  const pkgs = async () => [...new Set(await page.locator('#canvas .pkg-name').allTextContents())].sort();
+  const hash = () => page.evaluate(() => location.hash);
+  const cur = page.locator('#persp button.cur');
+
+  // The production view: no Production classes checkbox, and the tests only with Test classes.
+  await page.goto(base + '#pr=101&lod=classes&noanim');
+  await expect(cur).toHaveText('Production');
+  await expectRows(['Test classes', 'Context-only packages', 'Refactoring moves (none here)']);
+  await expect(page.locator('#canvas .cls.test')).toHaveCount(0);
+  await page.check('#t-test');
+  await expect(page.locator('#canvas .cls.test')).toHaveCount(2);
+  await expect.poll(pkgs).toEqual(['core']);
+  await expect.poll(hash).toContain('tests=1');
+
+  // The test view: its own checkboxes, the tests in their own box, and only the classes that they use.
+  await page.click('#persp button[data-persp=tests]');
+  await expect(cur).toHaveText('Tests');
+  await expectRows(['Production classes', 'Unit tests (2)', 'Context-only packages', 'Refactoring moves (none here)']);
+  await expect(page.locator('#canvas .cls')).toHaveCount(6);
+  await expect.poll(classes).toEqual(['Clock', 'OrderCache', 'OrderCacheTest', 'OrderService', 'OrderServiceTest', 'Pricing']);
+  await expect.poll(pkgs).toEqual(['core', 'core · tests']);
+  await expect.poll(hash).toContain('persp=tests');
+  await expect(page.locator('#summary')).not.toContainText('do not use directly');
+
+  // Production classes off: a plain view of the tests.
+  await page.uncheck('#t-prod');
+  await expect(page.locator('#canvas .cls')).toHaveCount(2);
+  await expect.poll(pkgs).toEqual(['core · tests']);
+  await expect.poll(hash).toContain('prod=0');
+  await page.check('#t-prod');
+
+  // Unit tests off: both tests are unit tests, so the map is empty and the summary counts the hidden classes.
+  await page.uncheck('#t-unit');
+  await expect(page.locator('#canvas .cls')).toHaveCount(0);
+  await expect(page.locator('#summary')).toContainText('2 changed production classes that these tests do not use directly (hidden)');
+  await expect.poll(hash).toContain('unit=0');
+
+  // A reload restores the view and its checkboxes from the hash.
+  await page.reload();
+  await expect(cur).toHaveText('Tests');
+  await expect(page.locator('#t-unit')).not.toBeChecked();
+  await expect(page.locator('#t-prod')).toBeChecked();
+  await expect(page.locator('#canvas .cls')).toHaveCount(0);
+  await page.check('#t-unit');
+  await expect(page.locator('#canvas .cls')).toHaveCount(6);
+
+  // Back to the production view: its own checkboxes, with Test classes still on after the reload. The test view
+  // checkboxes are back at their defaults, so the hash has no key of the test view.
+  await page.click('#persp button[data-persp=prod]');
+  await expectRows(['Test classes', 'Context-only packages', 'Refactoring moves (none here)']);
+  await expect(page.locator('#t-test')).toBeChecked();
+  await expect.poll(pkgs).toEqual(['core']);
+  const h = await hash();
+  for (const k of ['persp=', 'prod=', 'unit=']) expect(h).not.toContain(k);
+
+  // A PR without test changes: an empty test view, with all its changed classes counted, and no Unit tests count.
+  await page.goto(base + '#pr=102&lod=classes&persp=tests&noanim');
+  await expect(page.locator('#summary')).toContainText('5 changed production classes that these tests do not use directly (hidden)');
+  await expect(page.locator('#canvas .cls, #canvas .pkg')).toHaveCount(0);
+  await expect(rows()).toContainText(['Unit tests (none here)']);
+  await expect(page.locator('#t-unit')).toBeDisabled();
+
+  // The whole stack: two unit tests, and 9 changed production classes that they do not use.
+  await page.goto(base + '#whole&persp=tests&noanim');
+  await expect(page.locator('#summary')).toContainText('9 changed production classes');
+  await page.screenshot({ path: path.join(shotsDir, 'whole-tests.png') });
+  expect(errors).toEqual([]);
+});
