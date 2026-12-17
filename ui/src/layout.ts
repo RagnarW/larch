@@ -95,7 +95,8 @@ function elkGraph(g: Graph): Node {
       layoutOptions: { 'elk.padding': `[top=${MOD_HEAD},left=12,bottom=12,right=12]` } };
     containers.set(mid, mod);
     root.children!.push(mod);
-    const ps = byModule.get(mid)!.sort((a, b) => (a.role === 'touched' ? 0 : 1) - (b.role === 'touched' ? 0 : 1)
+    const ps = byModule.get(mid)!.sort((a, b) => Number(b.test) - Number(a.test)
+      || (a.role === 'touched' ? 0 : 1) - (b.role === 'touched' ? 0 : 1)
       || a.name.localeCompare(b.name));
     for (const p of ps) {
       parent.set(p.id, mid);

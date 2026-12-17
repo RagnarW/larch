@@ -28,7 +28,7 @@ const state = {
   listed: null as number | null,  // the version whose items the Plan part lists, when it is the version on the map
   mode: 'upto' as Mode,       // 'upto': PR base → pos; 'commit': pos-1 → pos
   lod: 'auto' as Lod,
-  toggles: { test: false, ctx: false, moves: false } as Toggles,
+  toggles: { prod: true, test: false, ctx: false, moves: false, testView: false } as Toggles,
   split: false,               // Plan view: the plan and the code of its branch side by side (#compare)
   relatedLimit: RELATED_STEP,
   picked: null as Picked,
@@ -976,7 +976,7 @@ function showOnMap(v: StepView) {
 
 const KEEP = ['nolive', 'noanim', 'noprefetch', 'notes'];
 function pkgHashName(id: string): string {
-  const name = id.slice(id.indexOf('|') + 1), mi = +id.slice(2, id.indexOf('|'));
+  const name = id.slice(id.indexOf('|') + 1).replace(/\|T$/, ''), mi = +id.slice(2, id.indexOf('|'));
   const all = graph ? [...graph.pkgs.values()] : [];
   return all.filter(p => p.name === name).length > 1 ? moduleName(data!, mi).short + ':' + name : name;
 }
@@ -1001,6 +1001,8 @@ function writeHash() {
   add('closed', list(state.ov.pkg, false).map(pkgHashName));
   add('mopen', list(state.ov.mod, true).map(modShort));
   add('mclosed', list(state.ov.mod, false).map(modShort));
+  if (state.toggles.testView) parts.push('persp=tests');
+  if (!state.toggles.prod) parts.push('prod=0');
   if (state.toggles.test) parts.push('tests=1');
   if (state.toggles.ctx) parts.push('ctx=1');
   if (state.toggles.moves) parts.push('moves=1');
@@ -1038,7 +1040,7 @@ function applyHash() {
   if (state.view === 'flow' && !flowEntry()) state.flow = flowChoices()[0]?.flow.id ?? null;
   const lod = h.get('lod');
   state.lod = lod === 'modules' || lod === 'packages' || lod === 'classes' ? lod : 'auto';
-  Object.assign(state.toggles, { test: h.get('tests') === '1', ctx: h.get('ctx') === '1', moves: h.get('moves') === '1' });
+  Object.assign(state.toggles, { testView: h.get('persp') === 'tests', prod: h.get('prod') !== '0', test: h.get('tests') === '1', ctx: h.get('ctx') === '1', moves: h.get('moves') === '1' });
   state.split = h.has('compare');
   syncToggles();
   state.ov.pkg.clear(); state.ov.mod.clear();
@@ -1064,7 +1066,13 @@ function applyHash() {
 }
 
 function syncToggles() {
-  $<HTMLInputElement>('t-test').checked = state.toggles.test;
+  $<HTMLInputElement>('t-prod').checked = state.toggles.prod;
+  const test = $<HTMLInputElement>('t-test');
+  test.checked = state.toggles.test || state.toggles.testView;
+  test.disabled = state.toggles.testView;
+  test.parentElement!.classList.toggle('disabled', test.disabled);
+  document.querySelectorAll<HTMLButtonElement>('#persp button').forEach(b =>
+    b.classList.toggle('cur', (b.dataset.persp === 'tests') === state.toggles.testView));
   $<HTMLInputElement>('t-ctx').checked = state.toggles.ctx;
   $<HTMLInputElement>('t-moves').checked = state.toggles.moves;
 }
@@ -1200,12 +1208,21 @@ async function refresh() {
 // ---------------------------------------------------------------- controls and keys
 
 function setupControls() {
-  for (const [id, key] of [['t-test', 'test'], ['t-ctx', 'ctx'], ['t-moves', 'moves']] as const) {
+  for (const [id, key] of [['t-prod', 'prod'], ['t-test', 'test'], ['t-ctx', 'ctx'], ['t-moves', 'moves']] as const) {
     $<HTMLInputElement>(id).addEventListener('change', e => {
       state.toggles[key] = (e.target as HTMLInputElement).checked;
       void update();
     });
   }
+  document.querySelectorAll<HTMLButtonElement>('#persp button').forEach(b => b.addEventListener('click', () => {
+    const on = b.dataset.persp === 'tests';
+    if (on === state.toggles.testView) return;
+    state.toggles.testView = on;
+    state.ov.pkg.clear(); state.ov.mod.clear();
+    syncToggles();
+    resetMaps();
+    void update();
+  }));
   $('b-fit').addEventListener('click', () => { map.fit(); map2.fit(); });
   $('b-open').addEventListener('click', () => {
     if (!graph) return;

@@ -148,6 +148,7 @@ button.link { border: 0; background: none; color: var(--accent); padding: 0; fon
 button.link:hover { text-decoration: underline; }
 .about p { margin: 12px 0; color: var(--muted); font-size: 12.5px; }
 .controls { padding: 10px 0 10px; display: grid; gap: 4px; }
+.controls .seg-ctl { justify-self: start; margin-bottom: 4px; }
 .controls label { display: flex; gap: 7px; align-items: center; font-size: 12.5px; cursor: pointer; }
 .controls label.disabled { color: var(--muted); cursor: default; }
 .controls label[hidden] { display: none; }

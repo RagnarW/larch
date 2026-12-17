@@ -22,10 +22,12 @@ export interface ClassNode {
   movedTo?: TypeInfo;
   startedBy?: TypeInfo[];
   stoppedBy?: TypeInfo[];
+  testUse?: boolean;
 }
 export interface PkgNode {
-  id: string;            // 'P:<module>|<package>'
+  id: string;            // 'P:<module>|<package>', in the test view 'P:<module>|<package>|T' for its tests
   name: string; short: string; prefix: string; module: number;
+  test: boolean;         // the test classes of a package, in their own box (test view)
   classes: ClassNode[];
   role: NodeRole;        // touched: holds a changed class; related: only newly / no longer used; else context
   counts: Partial<Record<ClassKey, number>>;
@@ -107,10 +109,13 @@ export function buildGraph(data: Data, view: View, lod: Lod, ov: Overrides, show
   const pkgs = new Map<string, PkgNode>();
   const classes = new Map<string, ClassNode>();
   const pkgFor = (t: TypeInfo) => {
-    const name = pkgOf(t.fqn), id = 'P:' + t.module + '|' + name;
+    const test = view.testView && t.test;
+    const name = pkgOf(t.fqn), id = 'P:' + t.module + '|' + name + (test ? '|T' : '');
     let p = pkgs.get(id);
     if (!p) {
-      p = { id, name, module: t.module, classes: [], role: 'context', counts: {}, visible: true, internal: [], ...splitPkg(name) };
+      const sp = splitPkg(name);
+      p = { id, name, module: t.module, test, classes: [], role: 'context', counts: {}, visible: true, internal: [], ...sp,
+        short: test ? sp.short + ' · tests' : sp.short };
       pkgs.set(id, p);
     }
     return p;
@@ -125,7 +130,7 @@ export function buildGraph(data: Data, view: View, lod: Lod, ov: Overrides, show
   for (const n of view.nodes.values()) {
     const key: ClassKey = n.role === 'touched' ? n.change! : n.role === 'related' ? n.state! : 'context';
     addClass('C:' + n.t.id, n.t, n.role, key, { change: n.change, state: n.state, members: n.members,
-      movedFrom: n.movedFrom, startedBy: n.startedBy, stoppedBy: n.stoppedBy });
+      movedFrom: n.movedFrom, startedBy: n.startedBy, stoppedBy: n.stoppedBy, testUse: n.testUse });
   }
   // A type moved to another package leaves a ghost in its old package, linked to its new place.
   const moveLinks: ClassEdge[] = [];
@@ -146,7 +151,7 @@ export function buildGraph(data: Data, view: View, lod: Lod, ov: Overrides, show
     const has = (r: ClassRole) => p.classes.some(c => c.role === r);
     p.role = has('touched') || has('ghost') ? 'touched' : has('related') ? 'related' : 'context';
     for (const c of p.classes) p.counts[c.key] = (p.counts[c.key] ?? 0) + 1;
-    p.visible = p.classes.length > 0 && (p.role !== 'context' || showContextPkgs);
+    p.visible = p.classes.length > 0 && (p.role !== 'context' || showContextPkgs || p.classes.some(c => c.testUse));
   }
   const visPkgs = [...pkgs.values()].filter(p => p.visible);
 

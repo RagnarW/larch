@@ -126,7 +126,8 @@ export interface ProposalSection {
  */
 export interface Spec { key: string; from: number; to: number; label: string; url?: string }
 
-export interface Toggles { test: boolean; ctx: boolean; moves: boolean }
+/** prod, test: which classes show. testView: the test view, with tests on top and the classes that they use beneath (a spike). */
+export interface Toggles { prod: boolean; test: boolean; ctx: boolean; moves: boolean; testView: boolean }
 
 export type NodeRole = 'touched' | 'related' | 'context';
 
@@ -140,6 +141,7 @@ export interface ViewNode {
   startedBy?: TypeInfo[];
   stoppedBy?: TypeInfo[];
   score?: number;
+  testUse?: boolean;     // context: a class that a changed test uses (test view)
 }
 
 export type EdgeChange = 'added' | 'removed' | 'same';
@@ -152,6 +154,7 @@ export interface View {
   edges: ViewEdge[];
   hiddenRelated: number;   // related types not shown because of the cap
   refactorMoves: number;   // refactoring moves in this range (shown only with the toggle, never capped)
+  testView: boolean;       // tests get their own package boxes, above the classes that they use
 }
 
 export const RELATED_STEP = 12;
@@ -231,7 +234,7 @@ export function computeView(data: Data, spec: Spec, toggles: Toggles, relatedLim
   const types = data.types;
   const selection = data.selections[spec.key];
   const { from, to } = spec;
-  const visible = (t: TypeInfo) => !t.test || toggles.test;
+  const visible = (t: TypeInfo) => t.test ? toggles.test || toggles.testView : toggles.prod;
 
   const nodes = new Map<number, ViewNode>();
   const net = netChanges(data, from, to);
@@ -255,6 +258,20 @@ export function computeView(data: Data, spec: Spec, toggles: Toggles, relatedLim
     const t = types[c.type];
     if (!nodes.has(t.id) && visible(t)) nodes.set(t.id, { t, role: 'context', score: c.score });
   }
+  if (toggles.testView) {
+    // The production classes that a changed test uses at the end of the range, in the packages that the change
+    // touches or uses. All used classes would flood the map with utility packages.
+    const tests = new Set([...nodes.values()].filter(n => n.role === 'touched' && n.t.test).map(n => n.t.id));
+    const pkgKey = (t: TypeInfo) => t.module + '|' + pkgOf(t.fqn);
+    const shown = new Set([...nodes.values()].filter(n => n.role !== 'context' && !n.t.test).map(n => pkgKey(n.t)));
+    for (const e of data.edges) {
+      if (!tests.has(e.source) || edgeAt(e, to) === undefined) continue;
+      const t = types[e.target], n = nodes.get(t.id);
+      if (t.test || !shown.has(pkgKey(t))) continue;
+      if (!n) nodes.set(t.id, { t, role: 'context', score: 0, testUse: true });
+      else if (n.role === 'context') n.testUse = true;
+    }
+  }
 
   // Edges: compare existence at `from` and `to`. A moved type keeps its edges (old id → new id).
   const alias = new Map<number, number>();
@@ -277,7 +294,8 @@ export function computeView(data: Data, spec: Spec, toggles: Toggles, relatedLim
     const muted = change !== 'same' && (refactorTargets.has(s) || refactorTargets.has(t));
     edges.push({ s, t, change, bits: a ?? b ?? 0, muted });
   }
-  return { spec, nodes, edges, hiddenRelated: Math.max(0, real.length - relatedLimit), refactorMoves: moves.length };
+  return { spec, nodes, edges, hiddenRelated: Math.max(0, real.length - relatedLimit), refactorMoves: moves.length,
+    testView: toggles.testView };
 }
 
 /** PR numbers whose commits change the type, in stack order. */

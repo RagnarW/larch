@@ -64,6 +64,10 @@
         <div class="btns">
           <button id="b-open" type="button">Open all</button><button id="b-close" type="button">Close all</button><button id="b-fit" type="button">Fit</button>
         </div>
+        <div class="seg-ctl" id="persp" title="Production: dependents on top. Tests: the changed tests on top, the classes that they use beneath">
+          <button type="button" data-persp="prod">Production</button><button type="button" data-persp="tests">Tests</button>
+        </div>
+        <label><input type="checkbox" id="t-prod" checked> Production classes</label>
         <label><input type="checkbox" id="t-test"> Test classes</label>
         <label><input type="checkbox" id="t-ctx"> Context-only packages</label>
         <label title="Uses that moved between classes because of delegation, the same package, or a deleted class"><input type="checkbox" id="t-moves"> <span id="t-moves-label">Refactoring moves</span></label>
