@@ -54,6 +54,34 @@ added, and `VetRepository` moves to another package:
 
 ![The test view of the whole branch, without unit tests: an added integration test, and the classes that the tests use](docs/images/tests.png)
 
+## Plans: agree the architecture with your agent before the code
+
+A change of architecture is hard to see in a plan of plain text. Larch shows the plan of a coding agent as a map:
+the classes that the change adds, moves and removes, and the dependencies that it adds and removes. You and the agent
+change the plan together until it is right, and only then does the agent write the code. A wrong dependency or a
+class in the wrong package is easy to see on the map, and it costs much less to fix in the plan than in the code.
+
+The agent writes the plan as a proposal with `larch proposal save`, and the page shows it at once. This plan for
+spring-petclinic removes `PetRepository` and `VisitRepository` (red), so that pets and visits are saved with their
+owner. The controllers use `OwnerRepository` instead (green):
+
+![A plan as a map: two repositories removed, the controllers use OwnerRepository, and Visit moves into the owner package](docs/images/plan.png)
+
+Each change to the plan is a new version. "Changes from v1" shows what a version changed. Here version 2 moves `Visit`
+into the `owner` package, and lets `OwnerRepository` find the pet types:
+
+![What version 2 of the plan changed from version 1: Visit moves into the owner package, and OwnerRepository uses PetType](docs/images/plan-changes.png)
+
+When you agree a version (`larch proposal agree`), the agent builds it, and Larch compares the plan with the code
+after each step: what is done as planned, what is planned and not done, and what the code did that the plan does not
+name. The plan does not have to name each dependency, only the important ones: the compare shows a change that the plan
+does not name as one that follows from an item, or as one that is not connected to the plan. Here the `Visit` move is
+not done (the file moved, but its package did not), and the code has changes that are not connected to the plan:
+
+<p align="center"><img src="docs/images/plan-compare.png" alt="The compare of the plan with the code: 5 as planned, 1 not done, and the changes that are not planned" width="320"></p>
+
+The Claude Code plugin ([Install](#install)) gives the agent the working rules. See [docs/proposals.md](docs/proposals.md).
+
 ## Install
 
 Download the archive for your platform from the [releases](https://github.com/RagnarW/larch/releases) (macOS and
