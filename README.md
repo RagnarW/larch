@@ -8,6 +8,13 @@ Larch shows the changes of a branch or a stack of pull requests as an architectu
 It shows which classes a change adds, removes, moves or changes, and which dependencies it adds or
 removes, one step of the stack at a time.
 
+![Larch shows one step of a branch of spring-petclinic: VisitRepository is removed, and the classes that used it change](docs/images/step.png)
+
+*One step of a branch made from three commits of
+[spring-petclinic](https://github.com/spring-projects/spring-petclinic): the commit removes `VisitRepository` (red),
+changes the two controllers that used it and `Pet` (orange), and removes the dependencies on it (dashed red). The step
+changes few classes, so the map opens the packages into classes by itself.*
+
 Larch runs locally. The first language is Java.
 
 Status: early. These commands work:
@@ -33,6 +40,19 @@ Status: early. These commands work:
   of each step. The flows in `.larch/flows/` show in the Flow tab of the page ([docs/flows.md](docs/flows.md)).
 
 The plan is in [docs/plan.md](docs/plan.md).
+
+## More views
+
+The whole branch, at package level. The blue dotted arrows show the classes that moved to other packages, and the dots
+at the top are the steps of the branch:
+
+![The whole branch of spring-petclinic at package level, with the classes that moved to other packages](docs/images/whole.png)
+
+The test view shows the tests that a change touches, above the production classes that they use. Here the unit
+tests are hidden, so few classes are left, and the map opens the whole branch into classes: an integration test is
+added, and `VetRepository` moves to another package:
+
+![The test view of the whole branch, without unit tests: an added integration test, and the classes that the tests use](docs/images/tests.png)
 
 ## Install
 
