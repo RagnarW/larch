@@ -274,6 +274,60 @@ fn with_a_split_each_pull_request_is_compared_with_the_slices_up_to_it() {
 }
 
 #[test]
+fn a_pull_request_below_one_that_is_not_restacked_is_compared_from_its_own_base() {
+    let root = tempfile::tempdir().expect("a temp folder");
+    let repo = repository(root.path());
+    let base = head(&repo);
+    git(&repo, &["switch", "-q", "-c", "feat/a"]);
+    java(&repo, "core", "org.example.core.Cache", "");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "Add a cache"]);
+    let a = head(&repo);
+    // Main moves on, and #2 is put on the new main with its own copy of the cache: it is not restacked on #1.
+    git(&repo, &["switch", "-q", "main"]);
+    java(&repo, "core", "org.example.core.Dev", "");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "A change on main"]);
+    let main = head(&repo);
+    git(&repo, &["switch", "-q", "-c", "feat/b"]);
+    java(&repo, "core", "org.example.core.Cache", "");
+    java(&repo, "core", "org.example.core.Index", "Cache cache;");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "Add a cache and an index"]);
+    let b = head(&repo);
+    let pr = |number: u32, head_name: &str, head: &str, base_name: &str, base: &str| {
+        json!({"number": number, "title": format!("PR {number}"), "headRefName": head_name, "headRefOid": head,
+               "baseRefName": base_name, "baseRefOid": base, "state": "OPEN", "isCrossRepository": false})
+    };
+    let stack = json!({"repo": "example/split", "baseOid": main,
+                       "prs": [pr(1, "feat/a", &a, "main", &main), pr(2, "feat/b", &b, "feat/a", &a)]});
+    write(root.path(), "stack.json", &stack.to_string());
+    let version = json!({"title": "Split", "base": base, "branch": "feat/b", "summary": "S.", "items": [
+        {"id": "a1", "op": "add", "type": "org.example.core.Cache", "kind": "class"},
+        {"id": "a2", "op": "add", "type": "org.example.core.Index", "kind": "class"}],
+        "split": [{"name": "Cache", "items": ["a1"]}, {"name": "Index", "items": ["a2"]}]});
+    write(root.path(), "split.json", &version.to_string());
+    let saved = larch(&repo, &["proposal", "save", "--file", "../split.json", "--note", "n", "--name", "split"]);
+    assert_eq!(saved.code, 0, "{}", saved.err);
+    git(&repo, &["switch", "-q", "main"]);
+    let r =
+        larch(&repo, &["index", "--fixture", "../stack.json", "--out", "../t.json", "--proposals", ".larch/proposals"]);
+    assert_eq!(r.code, 0, "{}", r.err);
+    let t: Value = serde_json::from_str(&std::fs::read_to_string(root.path().join("t.json")).expect("the timeline"))
+        .expect("JSON");
+    let compare = &t["proposal"]["compare"];
+    let groups = |id: &str| (compare[id]["asPlanned"].clone(), compare[id]["notDone"].clone());
+    assert_eq!(groups("pr:1"), (json!(["a1"]), json!([])));
+    assert_eq!(groups("whole"), (json!(["a1", "a2"]), json!([])));
+    let fqn = |id: &Value| t["types"][id.as_u64().expect("an id") as usize]["fqn"].clone();
+    for id in ["pr:1", "whole"] {
+        let not_planned: Vec<Value> =
+            compare[id]["notPlanned"]["types"].as_array().expect("types").iter().map(fqn).collect();
+        assert!(not_planned.is_empty(), "{id}: the change on main is not a change of the stack: {not_planned:?}");
+    }
+}
+
+#[test]
 fn commands_at_the_same_time_lose_no_version() {
     let root = tempfile::tempdir().expect("a temp folder");
     let repo = repository(root.path());

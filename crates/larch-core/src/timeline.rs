@@ -365,6 +365,9 @@ pub struct Timeline {
     remote_warnings: Vec<String>,
     /// Where the net diff of the whole timeline starts.
     first_base: String,
+    /// The head of the branch the bottom pull request merges into: the whole timeline starts at its merge base with
+    /// the top.
+    base_tip: String,
     /// The last position of the remote part.
     remote_end: usize,
     local_info: Option<PrInfo>,
@@ -429,6 +432,7 @@ impl Timeline {
             pr_selections: Vec::new(),
             remote_warnings: Vec::new(),
             first_base: base.to_string(),
+            base_tip: base.to_string(),
             remote_end: 0,
             local_info: None,
             worktree_info: None,
@@ -531,6 +535,7 @@ impl Timeline {
             pr_selections,
             remote_warnings: warnings,
             first_base: segments.first().map_or(net_base, |s| s.base.as_str()).to_string(),
+            base_tip: segments.first().map_or(net_base, |s| s.pr.base_ref_oid.as_str()).to_string(),
             remote_end,
             local_info: None,
             worktree_info: None,
@@ -664,23 +669,27 @@ impl Timeline {
             prs.push(worktree);
         }
 
-        // The whole timeline, from the merge base of the first base with the top. Also with no changes (top 0, a
+        // The whole timeline, from the merge base of the base branch with the top. Also with no changes (top 0, a
         // clean branch at its base): the page then shows an empty map, not an error.
         let last = self.b.last.clone().expect("the timeline has a position");
         let whole_base = if top > 0 {
-            history.merge_base(&self.first_base, &self.b.positions[top].sha)?
+            history.merge_base(&self.base_tip, &self.b.positions[top].sha)?
         } else {
             self.b.positions[0].sha.clone()
         };
-        let whole_start = if whole_base == self.b.positions[0].sha {
-            self.b.kept[&0].clone()
-        } else {
-            history.snapshot(&whole_base)?
+        // The range starts at the last position at the merge base. A pull request that is not restacked, but put on a
+        // newer commit of the base branch, starts at that commit: the steps before it are not in the net diff, and
+        // the jump to that commit holds the changes of the base branch, which the page must not show.
+        let whole_from = self.b.positions[..=top].iter().rposition(|p| p.sha == whole_base);
+        let whole_start = match whole_from {
+            Some(pos) => self.b.graph_at(history, pos)?,
+            None => history.snapshot(&whole_base)?,
         };
         let renames = if top > 0 { history.renames(&whole_base, &self.b.positions[top].sha)? } else { BTreeMap::new() };
         let whole_changes = diff(&whole_start, &last, &renames);
         let label = if self.remote_prs.is_empty() { "Whole branch" } else { "Whole stack" };
-        let whole = self.b.selection("whole", label, (0, top), &whole_start, &last, &whole_changes);
+        let range = (whole_from.unwrap_or(0), top);
+        let whole = self.b.selection("whole", label, range, &whole_start, &last, &whole_changes);
         selections.insert(whole.id.clone(), whole);
         let mut warnings = self.remote_warnings.clone();
         warnings.extend(self.local_warnings.iter().cloned());
@@ -774,7 +783,7 @@ impl Timeline {
 
     /// The compare of proposal `p` with the code: `whole` compares all items with the whole range. With a split,
     /// slice n matches the n-th pull request, and `pr:N` compares the items of slices 1..n with the range from the
-    /// whole start to the head of that pull request.
+    /// merge base of that pull request (most often the whole start) to its head.
     fn compare(
         &mut self,
         history: &mut dyn History,
@@ -791,9 +800,21 @@ impl Timeline {
         for n in 1..=slices {
             let (number, last_pos) = (self.remote_prs[n - 1].number, self.remote_prs[n - 1].last_pos);
             let end = self.b.kept[&last_pos].clone();
-            let changes = diff(whole_start, &end, &history.renames(whole_base, &self.b.positions[last_pos].sha)?);
-            let groups = proposal::compare(&p.items_of_slices(n), whole_start, &end, &changes);
-            out.insert(format!("pr:{number}"), self.compare_ids(&groups, whole_start, &end));
+            let head = self.b.positions[last_pos].sha.clone();
+            // A pull request below one that is not restacked can be on another commit of the base branch: it starts
+            // at its own merge base, so that the changes on the base branch do not show as its changes.
+            let base = history.merge_base(&self.base_tip, &head)?;
+            let start = if base == whole_base {
+                whole_start.clone()
+            } else {
+                match self.b.positions[..=last_pos].iter().rposition(|p| p.sha == base) {
+                    Some(pos) => self.b.graph_at(history, pos)?,
+                    None => history.snapshot(&base)?,
+                }
+            };
+            let changes = diff(&start, &end, &history.renames(&base, &head)?);
+            let groups = proposal::compare(&p.items_of_slices(n), &start, &end, &changes);
+            out.insert(format!("pr:{number}"), self.compare_ids(&groups, &start, &end));
         }
         Ok(out)
     }

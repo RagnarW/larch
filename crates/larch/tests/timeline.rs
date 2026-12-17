@@ -13,6 +13,8 @@
 //! The compare first normalises both sides: type ids become FQNs, positions become SHAs, lists whose order means
 //! nothing become objects, and the fields that change from run to run go. Then all values must be the same.
 
+mod common;
+
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -331,4 +333,86 @@ fn the_compare_sees_kinds_scores_and_repeated_commits() {
     let mut moved = base.clone();
     moved["selections"]["c:2"]["touched"] = json!([]);
     assert_eq!(differences(&flat(base), &flat(moved)).len(), 2);
+}
+
+/// The SHA of a commit.
+fn rev(dir: &Path, name: &str) -> String {
+    let out = Command::new("git").arg("-C").arg(dir).args(["rev-parse", name]).output().expect("git runs");
+    String::from_utf8(out.stdout).expect("UTF-8").trim().to_string()
+}
+
+fn java(dir: &Path, name: &str) {
+    common::write(dir, &format!("m/src/main/java/p/{name}.java"), &format!("package p;\n\npublic class {name} {{}}\n"));
+}
+
+fn commit(dir: &Path, message: &str) -> String {
+    common::git(dir, &["add", "-A"]);
+    common::git(dir, &["commit", "-q", "-m", message]);
+    rev(dir, "HEAD")
+}
+
+fn pr(number: u32, head: &str, head_oid: &str, base: &str, base_oid: &str) -> Value {
+    json!({"number": number, "title": format!("PR {number}"), "headRefName": head, "headRefOid": head_oid,
+           "baseRefName": base, "baseRefOid": base_oid, "state": "OPEN", "isCrossRepository": false, "body": ""})
+}
+
+/// Two pull requests: #1 adds A on one commit of dev, #2 (not restacked) adds A and B on another. `newer`: #2 is on
+/// a commit of dev after the one of #1, else before it. Gives the index and the SHA of the commit of #2 on dev.
+fn not_restacked(root: &Path, newer: bool) -> (Value, String) {
+    let repo = root.join("repo");
+    std::fs::create_dir_all(&repo).expect("the repo folder");
+    common::git(&repo, &["init", "-q", "-b", "dev"]);
+    java(&repo, "Store");
+    let first = commit(&repo, "Base");
+    java(&repo, "Dev");
+    let second = commit(&repo, "A change on dev");
+    let (a_base, b_base) = if newer { (&first, &second) } else { (&second, &first) };
+    common::git(&repo, &["switch", "-q", "-c", "feat/a", a_base]);
+    java(&repo, "A");
+    let a = commit(&repo, "Add A");
+    common::git(&repo, &["switch", "-q", "-c", "feat/b", b_base]);
+    java(&repo, "A");
+    commit(&repo, "Add A");
+    java(&repo, "B");
+    let b = commit(&repo, "Add B");
+    let stack = json!({"repo": "example/split", "baseOid": second,
+        "prs": [pr(1, "feat/a", &a, "dev", &second), pr(2, "feat/b", &b, "feat/a", &a)]});
+    let stack_file = root.join("stack.json");
+    std::fs::write(&stack_file, stack.to_string()).expect("the stack is written");
+    let out = root.join("out.json");
+    let output = Command::new(env!("CARGO_BIN_EXE_larch"))
+        .args(["index", "--repo"])
+        .arg(&repo)
+        .arg("--fixture")
+        .arg(&stack_file)
+        .arg("--out")
+        .arg(&out)
+        .env("LARCH_CACHE", root.join(".cache"))
+        .output()
+        .expect("larch runs");
+    assert!(output.status.success(), "larch index: {}", String::from_utf8_lossy(&output.stderr));
+    (serde_json::from_str(&std::fs::read_to_string(out).unwrap()).unwrap(), b_base.clone())
+}
+
+#[test]
+fn the_whole_stack_starts_where_a_pull_request_that_is_not_restacked_starts() {
+    for newer in [false, true] {
+        let root = tempfile::tempdir().expect("a temporary folder");
+        let (d, b_base) = not_restacked(root.path(), newer);
+        let whole = &d["selections"]["whole"];
+        let from = index(&whole["from"]);
+        assert_eq!(d["positions"][from]["sha"], b_base.as_str(), "newer: {newer}");
+        let fqns: Vec<&str> = d["types"].as_array().unwrap().iter().map(|t| t["fqn"].as_str().unwrap()).collect();
+        let touched: BTreeSet<&str> = whole["touched"].as_array().unwrap().iter().map(|i| fqns[index(i)]).collect();
+        assert_eq!(touched, BTreeSet::from(["p.A", "p.B"]), "newer: {newer}");
+        // The change events in the range of the selection: the page builds the map from these.
+        let shown: BTreeSet<&str> = d["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| (from + 1..=index(&whole["to"])).contains(&index(&c["pos"])))
+            .map(|c| fqns[index(&c["type"])])
+            .collect();
+        assert_eq!(shown, BTreeSet::from(["p.A", "p.B"]), "newer: {newer}");
+    }
 }
