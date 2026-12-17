@@ -1,6 +1,7 @@
 // The Larch UI: an architecture map of a PR stack. Pick a PR or a commit on the timeline; the map shows the
 // modules, packages and classes that the selection changes, with the level of detail chosen by its size.
-import { computeView, creations, isSnapshot, kindNames, prAt, prsTouching, RELATED_STEP, segName } from './model';
+import { computeView, creations, isSnapshot, kindNames, prAt, pruneContext, prsTouching, RELATED_STEP, segName }
+  from './model';
 import type { Data, FlowEntry, Pos, PrInfo, ProposalCompare, ProposalItem, ProposalLink, ProposalSummary, Spec, Sync, Toggles, TypeInfo } from './model';
 import { buildGraph, moduleName } from './graph';
 import type { ClassEdge, ClassNode, Graph, Lod, Overrides } from './graph';
@@ -163,8 +164,12 @@ async function update(anchor?: string) {
     // One layout for both panes: the union of the plan and the code, with the same boxes open.
     const m = merged();
     vd = m.data;
-    const [plan, code] = shareContext(computeView(vd, spec(), state.toggles, state.relatedLimit),
-      m.remap(computeView(branchData!, wholeSpec(branchData!), state.toggles, state.relatedLimit)));
+    const [plan0, code0] = shareContext(computeView(vd, spec(), state.toggles, state.relatedLimit, false),
+      m.remap(computeView(branchData!, wholeSpec(branchData!), state.toggles, state.relatedLimit, false)));
+    // A context type with no edge in its pane stays when the other pane shows it: one layout for both.
+    const ids = (v: typeof plan0) => new Set(v.nodes.keys());
+    const plan = pruneContext(plan0, ids(pruneContext(code0)));
+    const code = pruneContext(code0, ids(pruneContext(plan0)));
     whole = buildGraph(vd, union(plan, code), state.lod, state.ov, state.toggles.ctx);
     const shape = { open: whole.open, modClosed: whole.modClosed };
     g = buildGraph(vd, plan, state.lod, state.ov, state.toggles.ctx, shape);

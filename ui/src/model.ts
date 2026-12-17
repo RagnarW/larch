@@ -286,9 +286,9 @@ export function edgeAt(e: EdgeInfo, pos: number): number | undefined {
 /**
  * The view of a range: touched types, related types (only those that a type touched in the range starts or stops
  * using, so "PR up to commit k" works), context types, and the class edges with a touched type at one end or that
- * the range adds or removes.
+ * the range adds or removes. With `prune`, only the context types with a drawn edge stay (pruneContext).
  */
-export function computeView(data: Data, spec: Spec, toggles: Toggles, relatedLimit: number): View {
+export function computeView(data: Data, spec: Spec, toggles: Toggles, relatedLimit: number, prune = true): View {
   const types = data.types;
   const selection = data.selections[spec.key];
   const { from, to } = spec;
@@ -382,9 +382,21 @@ export function computeView(data: Data, spec: Spec, toggles: Toggles, relatedLim
     for (const id of byTests) if (!kept.has(pkgKey(types[id]))) nodes.delete(id);
     shownEdges = edges.filter(e => nodes.has(e.s) && nodes.has(e.t));
   }
-  return { spec, nodes, edges: shownEdges,
+  const view: View = { spec, nodes, edges: shownEdges,
     hiddenRelated: toggles.testView ? 0 : Math.max(0, real.length - relatedLimit),
     testView: toggles.testView, unitTests: units.size, untested };
+  return prune ? pruneContext(view) : view;
+}
+
+/**
+ * The view without its context types that have no drawn edge: a context type is there to show what the change
+ * connects to, and one with no edge tells nothing. The types in `keep` stay (the split view keeps the types of the
+ * other pane, so that both panes have one layout).
+ */
+export function pruneContext(v: View, keep: ReadonlySet<number> = new Set()): View {
+  const linked = new Set(v.edges.flatMap(e => [e.s, e.t]));
+  const nodes = new Map([...v.nodes].filter(([id, n]) => n.role !== 'context' || linked.has(id) || keep.has(id)));
+  return { ...v, nodes };
 }
 
 /** PR numbers whose commits change the type, in stack order. */

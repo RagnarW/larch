@@ -253,7 +253,8 @@ The fixture file holds the stack: `repo` (`owner/name`), `baseOid`, and `prs`, b
   not count as a stop. The state: `NEWLY_USED`, `NO_LONGER_USED`, or for both, `REFACTOR_MOVE` when each user that
   stopped has a user that started in the same package, or that it uses directly or through one touched type, else
   `USE_MOVED`.
-- **Context:** the 15 types with the best scores (then by FQN), without the touched and the related types.
+- **Context:** the 15 types with the best scores (then by FQN), without the touched and the related types. The map
+  shows a context type only when it has a drawn edge; in the compare, also when the other pane shows it.
 
 ### Tests
 

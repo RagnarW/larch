@@ -394,3 +394,14 @@ test('an edge added or removed between two classes that the range does not chang
   // The edge that stays between two context classes is not drawn: it is no change.
   assert.deepEqual(edges, ['Formatter>Old removed', 'Formatter>Repository added']);
 });
+
+test('a context class with no drawn edge is not shown', () => {
+  const d = timeline({
+    types: ['core:a.Store', 'core:a.Reader', 'core:a.Index', 'core:a.Alone'],
+    changed: ['Store'],
+    // Index only uses Reader, another context class: that edge is no change, so it is not drawn.
+    edges: ['Reader>Store', 'Index>Reader'],
+    context: ['Reader', 'Index', 'Alone'],
+  });
+  assert.deepEqual(view(d, PRODUCTION).names, ['Reader', 'Store']);
+});
