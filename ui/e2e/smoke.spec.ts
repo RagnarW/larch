@@ -171,3 +171,44 @@ test('the test view and the checkboxes of each view', async ({ page }) => {
   await page.screenshot({ path: path.join(shotsDir, 'whole-tests.png') });
   expect(errors).toEqual([]);
 });
+
+// The box of the tests of a package sits above it, and has its own name in the hash (suffix ~tests).
+test('the test box sits above its package and has its own hash name', async ({ page }) => {
+  const errors: string[] = [];
+  page.on('pageerror', e => errors.push(e.message));
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  const box = (label: string) => page.locator('#canvas .pkg').filter({ has: page.locator('.pkg-name', { hasText: new RegExp(`^${label}$`) }) });
+  const hash = () => page.evaluate(() => location.hash);
+  // A new hash on an open page is not a new load: start from a blank page each time.
+  const load = async (h: string) => { await page.goto('about:blank'); await page.goto(base + h); };
+
+  await load('#pr=101&persp=tests&lod=classes&noanim');
+  await expect(box('core · tests')).toHaveCount(1);
+  const tests = (await box('core · tests').boundingBox())!, prod = (await box('core').boundingBox())!;
+  expect(tests.y + tests.height).toBeLessThanOrEqual(prod.y);
+
+  // Open only the test box from the hash, and keep it so through a reload.
+  await load('#pr=101&persp=tests&lod=packages&open=org.example.core~tests&noanim');
+  await expect(box('core · tests')).toHaveClass(/\bopen\b/);
+  await expect(box('core')).toHaveClass(/\bclosed\b/);
+  await page.reload();
+  await expect(box('core · tests')).toHaveClass(/\bopen\b/);
+  await expect(box('core')).toHaveClass(/\bclosed\b/);
+  await expect.poll(hash).toContain('open=org.example.core~tests&');
+
+  // The name without the suffix opens only the production box, and is written once.
+  await load('#pr=101&persp=tests&lod=packages&open=org.example.core&noanim');
+  await expect(box('core')).toHaveClass(/\bopen\b/);
+  await expect(box('core · tests')).toHaveClass(/\bclosed\b/);
+  await page.reload();
+  await expect(box('core')).toHaveClass(/\bopen\b/);
+  await expect.poll(hash).toMatch(/open=org\.example\.core&/);
+
+  // Closing one box by a click writes its own name.
+  await load('#pr=101&persp=tests&lod=classes&noanim');
+  await box('core · tests').locator('.toggle').click();
+  await expect(box('core · tests')).toHaveClass(/\bclosed\b/);
+  await expect(box('core')).toHaveClass(/\bopen\b/);
+  await expect.poll(hash).toContain('closed=org.example.core~tests');
+  expect(errors).toEqual([]);
+});

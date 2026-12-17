@@ -980,10 +980,13 @@ function showOnMap(v: StepView) {
 // ---------------------------------------------------------------- the URL hash: #pr=102&c=4&mode=commit&lod=classes
 
 const KEEP = ['nolive', 'noanim', 'noprefetch', 'notes'];
+/** The name of a package box in the hash. The box of the tests of a package (test view) gets the suffix ~tests. */
 function pkgHashName(id: string): string {
+  const test = id.endsWith('|T');
   const name = id.slice(id.indexOf('|') + 1).replace(/\|T$/, ''), mi = +id.slice(2, id.indexOf('|'));
   const all = graph ? [...graph.pkgs.values()] : [];
-  return all.filter(p => p.name === name).length > 1 ? moduleName(data!, mi).short + ':' + name : name;
+  const base = all.filter(p => p.name === name && p.test === test).length > 1 ? moduleName(data!, mi).short + ':' + name : name;
+  return base + (test ? '~tests' : '');
 }
 function writeHash() {
   if (!data) return;
@@ -1055,8 +1058,12 @@ function applyHash() {
   if (['open', 'closed', 'mopen', 'mclosed'].some(k => h.has(k))) {
     const view = computeView(data!, spec(), state.toggles, state.relatedLimit);
     const g = buildGraph(d, view, state.lod, state.ov, state.toggles.ctx, state.toggles.moves);
-    const matches = (p: { name: string; short: string; module: number }, w: string) =>
-      w === p.name || w === p.short || w === moduleName(d, p.module).short + ':' + p.name;
+    // A name with the suffix ~tests names only the box of the tests of a package, a name without it only the other box.
+    const matches = (p: { name: string; short: string; module: number; test: boolean }, w: string) => {
+      if (w.endsWith('~tests') !== p.test) return false;
+      const n = w.replace(/~tests$/, ''), short = p.short.replace(/ · tests$/, '');
+      return n === p.name || n === short || n === moduleName(d, p.module).short + ':' + p.name;
+    };
     const openAll = names('open').includes('all');
     for (const p of g.pkgs.values()) {
       if (openAll || names('open').some(w => matches(p, w))) { state.ov.pkg.set(p.id, true); state.ov.mod.set('M:' + p.module, true); }

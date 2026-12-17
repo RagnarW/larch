@@ -2,15 +2,17 @@
 // Run: node --test test/ (Node 22.18 or later runs TypeScript without a build step).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { computeView, unitTests } from '../src/model.ts';
+import { computeView, hiddenTests, unitTests } from '../src/model.ts';
 import type { ChangeEvent, Data, EdgeInfo, Related, Toggles, TypeInfo } from '../src/model.ts';
 import { union } from '../src/split.ts';
 
-// A small timeline with one commit (position 1). Types are given as 'module:pkg.Name', with a trailing '*' for a test
-// class. Edges are 'Source>Target', present at both ends of the range unless given with intervals.
+// A small timeline, by default with one commit (position 1). Types are given as 'module:pkg.Name', with a trailing '*'
+// for a test class. A change is a name (a body change at position 1) or a full change. Edges are 'Source>Target',
+// present at both ends of the range unless given with intervals; a name that two types share needs its id ('#3').
+interface Change { name: string; kind: ChangeEvent['kind']; pos?: number; movedFrom?: string }
 interface Spec {
   types: string[];
-  changed: string[];
+  changed: (string | Change)[];
   edges?: (string | [string, { from: number; to?: number }])[];
   related?: [string, Related['state']][];
   context?: string[];
@@ -24,11 +26,13 @@ function timeline(s: Spec): Data {
     return { id, fqn, name: fqn.slice(fqn.lastIndexOf('.') + 1), kind: 'class', module: MODULES.indexOf(mod), test };
   });
   const id = (name: string) => {
+    if (name.startsWith('#')) return +name.slice(1);
     const t = types.find(x => x.name === name);
     if (!t) throw new Error('no type ' + name);
     return t.id;
   };
-  const changes: ChangeEvent[] = s.changed.map(n => ({ pos: 1, type: id(n), kind: 'BODY' }));
+  const changes: ChangeEvent[] = s.changed.map(c => typeof c === 'string' ? { pos: 1, type: id(c), kind: 'BODY' }
+    : { pos: c.pos ?? 1, type: id(c.name), kind: c.kind, movedFrom: c.movedFrom !== undefined ? id(c.movedFrom) : undefined });
   const edges: EdgeInfo[] = (s.edges ?? []).map(e => {
     const [key, at] = typeof e === 'string' ? [e, { from: 0 }] : e;
     const [a, b] = key.split('>');
@@ -48,8 +52,8 @@ const SPEC = { key: 'pr:1', from: 0, to: 1, label: '#1' };
 const PRODUCTION: Toggles = { prod: true, test: false, unit: true, ctx: false, moves: false, testView: false };
 const TESTS: Toggles = { ...PRODUCTION, testView: true };
 
-function view(d: Data, toggles: Toggles, relatedLimit = 12) {
-  const v = computeView(d, SPEC, toggles, relatedLimit);
+function view(d: Data, toggles: Toggles, relatedLimit = 12, range = { from: 0, to: 1 }) {
+  const v = computeView(d, { ...SPEC, ...range }, toggles, relatedLimit);
   const names = [...v.nodes.values()].map(n => n.t.name).sort();
   return { v, names };
 }
@@ -244,4 +248,119 @@ test('the compare view keeps the fields of the test view', () => {
   assert.equal(u.testView, true);
   assert.equal(u.unitTests, a.unitTests);
   assert.equal(u.untested, a.untested);
+});
+
+// ---------------------------------------------------------------- removed, moved and commit ranges
+
+test('a removed test brings in the classes that it used, as an added test does', () => {
+  for (const kind of ['ADDED', 'REMOVED'] as const) {
+    const at = kind === 'ADDED' ? { from: 1 } : { from: 0, to: 1 };
+    const d = timeline({
+      types: ['core:a.Cache', 'core:a.Clock', 'core:a.CacheTest*'],
+      changed: ['Cache', { name: 'CacheTest', kind }],
+      edges: [['CacheTest>Cache', at], ['CacheTest>Clock', at]],
+    });
+    assert.deepEqual(view(d, TESTS).names, ['Cache', 'CacheTest', 'Clock'], kind);
+  }
+});
+
+test('a moved test is a unit test by its uses before the move, and keeps the classes that it used', () => {
+  // CacheTest moves from package a to package b, and stops using Cache and Clock there.
+  const d = timeline({
+    types: ['core:a.Cache', 'core:a.Clock', 'core:a.CacheTest*', 'core:b.CacheTest*'],
+    changed: ['Cache', { name: '#3', kind: 'MOVED', movedFrom: '#2' }],
+    edges: [['#2>Cache', { from: 0, to: 1 }], ['#2>Clock', { from: 0, to: 1 }]],
+  });
+  const { v, names } = view(d, TESTS);
+  assert.deepEqual(names, ['Cache', 'CacheTest', 'Clock']);
+  assert.equal([...v.nodes.values()].find(n => n.t.test)!.t.fqn, 'b.CacheTest');
+  assert.equal(v.unitTests, 1);
+  assert.deepEqual(view(d, { ...TESTS, unit: false }).names, []);
+});
+
+test('in a commit range, only the changes and uses of that commit count', () => {
+  // Commit 1 changes Cache and CacheTest, commit 2 changes Store and StoreTest.
+  const d = timeline({
+    types: ['core:a.Cache', 'core:a.Store', 'core:a.CacheTest*', 'core:a.StoreTest*'],
+    changed: ['Cache', 'CacheTest', { name: 'Store', kind: 'BODY', pos: 2 }, { name: 'StoreTest', kind: 'ADDED', pos: 2 }],
+    edges: ['CacheTest>Cache', ['StoreTest>Store', { from: 2 }], ['StoreTest>Cache', { from: 2 }]],
+  });
+  const { v, names } = view(d, TESTS, 12, { from: 1, to: 2 });
+  assert.deepEqual(names, ['Cache', 'Store', 'StoreTest']);
+  assert.equal(v.unitTests, 1);
+  assert.equal(v.untested, 0);
+  assert.equal([...v.nodes.values()].find(n => n.t.name === 'Cache')!.role, 'context');
+});
+
+test('a class that a test uses needs a package that keeps a class of the change after the filter', () => {
+  // Api is the only changed class of package b, and no test uses it: Helper, which a test uses, goes with it.
+  const d = timeline({
+    types: ['core:a.Cache', 'app:b.Api', 'app:b.Helper', 'core:a.CacheTest*'],
+    changed: ['Cache', 'Api', 'CacheTest'],
+    edges: ['CacheTest>Cache', 'CacheTest>Helper'],
+  });
+  const { v, names } = view(d, TESTS);
+  assert.deepEqual(names, ['Cache', 'CacheTest']);
+  assert.equal(v.untested, 1);
+});
+
+// ---------------------------------------------------------------- test helpers
+
+// Two unit tests, an integration test and helpers. Fixture: used only by unit tests. Builder: used only by Fixture.
+// Harness: used by the integration test too. Lonely: used by nothing. CatchUpTest: a test that uses Fixture, so a
+// test, not a helper.
+const HELPERS: Spec = {
+  types: ['core:a.Cache', 'core:a.Store', 'core:a.CacheTest*', 'core:a.StoreTest*', 'core-it:c.WriteIT*',
+    'core:a.Fixture*', 'core:a.Builder*', 'core:a.Harness*', 'core:a.Lonely*', 'core:a.CatchUpTest*'],
+  changed: ['Cache', 'CacheTest', 'StoreTest', 'WriteIT', 'Fixture', 'Builder', 'Harness', 'Lonely', 'CatchUpTest'],
+  edges: ['CacheTest>Cache', 'StoreTest>Store', 'CacheTest>Fixture', 'StoreTest>Fixture', 'Fixture>Builder',
+    'Fixture>Cache', 'Harness>Cache', 'CacheTest>Harness', 'WriteIT>Harness', 'WriteIT>Cache', 'Lonely>Cache',
+    'CatchUpTest>Cache', 'CatchUpTest>Builder'],
+};
+const hiddenNames = (d: Data) => {
+  const changed = new Set(d.changes.map(c => c.type));
+  const { units, hidden } = hiddenTests(d, changed, new Map(), 0, 1);
+  const names = (s: Set<number>) => [...s].map(i => d.types[i].name).sort();
+  return { units: names(units), hidden: names(hidden) };
+};
+
+test('Unit tests off also hides the helpers that only unit tests use, and their helpers', () => {
+  const d = timeline(HELPERS);
+  // Builder: used by Fixture (hidden) and by CatchUpTest, which is not a unit test (no class CatchUp): it stays.
+  assert.deepEqual(hiddenNames(d), { units: ['CacheTest', 'StoreTest'], hidden: ['CacheTest', 'Fixture', 'StoreTest'] });
+  const { v, names } = view(d, { ...TESTS, unit: false });
+  assert.deepEqual(names, ['Builder', 'Cache', 'CatchUpTest', 'Harness', 'Lonely', 'WriteIT']);
+  assert.equal(v.unitTests, 2);
+});
+
+test('a helper of a helper that only unit tests use is hidden too', () => {
+  const d = timeline({ ...HELPERS, edges: HELPERS.edges!.filter(e => e !== 'CatchUpTest>Builder') });
+  assert.deepEqual(hiddenNames(d).hidden, ['Builder', 'CacheTest', 'Fixture', 'StoreTest']);
+});
+
+test('a helper that an unchanged unit test uses counts that use', () => {
+  // Fixture is used by CacheTest (changed) and by StoreTest, which this range does not change.
+  const d = timeline({ ...HELPERS, changed: HELPERS.changed.filter(c => c !== 'StoreTest') });
+  assert.ok(hiddenNames(d).hidden.includes('Fixture'));
+  // A use by an unchanged test that is not a unit test keeps the helper.
+  const e = timeline({ ...HELPERS, edges: [...HELPERS.edges!, 'WriteIT>Fixture'] });
+  assert.ok(!hiddenNames(e).hidden.includes('Fixture'));
+  // A use outside the range does not count.
+  const f = timeline({ ...HELPERS, edges: [...HELPERS.edges!, ['WriteIT>Fixture', { from: 2 }]] });
+  assert.ok(hiddenNames(f).hidden.includes('Fixture'));
+});
+
+test('a base class that only unit tests extend is hidden as a helper', () => {
+  const d = timeline({
+    types: ['core:a.Cache', 'core:a.AbstractCacheTest*', 'core:a.CacheTest*', 'core-it:c.CacheIT*', 'core:a.BaseIT*'],
+    changed: ['Cache', 'AbstractCacheTest', 'CacheTest', 'BaseIT'],
+    edges: ['CacheTest>Cache', 'CacheTest>AbstractCacheTest', 'AbstractCacheTest>Cache', 'CacheIT>BaseIT', 'BaseIT>Cache'],
+  });
+  assert.deepEqual(hiddenNames(d).hidden, ['AbstractCacheTest', 'CacheTest']);
+});
+
+test('helpers stay with Unit tests on, and in the production view', () => {
+  const d = timeline(HELPERS);
+  assert.ok(view(d, TESTS).names.includes('Fixture'));
+  assert.ok(view(d, { ...PRODUCTION, test: true, unit: false }).names.includes('Fixture'));
 });

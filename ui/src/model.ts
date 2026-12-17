@@ -155,7 +155,8 @@ export interface View {
   hiddenRelated: number;   // related types not shown because of the cap
   refactorMoves: number;   // refactoring moves in this range (shown only with the toggle, never capped)
   testView: boolean;       // tests get their own package boxes, above the classes that they use
-  unitTests: number;       // changed unit tests in this range (test view), shown or not
+  unitTests: number;       // changed unit tests in this range (test view), shown or not; Unit tests off also hides
+                           // the test helpers that only unit tests use
   untested: number;        // changed production classes that no shown test uses directly (test view, hidden)
 }
 
@@ -179,6 +180,39 @@ export function unitTests(data: Data, ids: Set<number>, from: number, to: number
     if (edgeAt(e, from) !== undefined || edgeAt(e, to) !== undefined) out.add(e.source);
   }
   return out;
+}
+
+/**
+ * The changed tests that Unit tests off hides, in the test view: the unit tests among `changed`, and the other test
+ * classes among them that only hidden tests use: helpers, fixtures, base classes, and a helper of a helper. The users
+ * of a class are the test classes that use it at either end of the range, changed or not.
+ * `old` maps the id of a moved test to its id before the move, so that its uses before the move count.
+ */
+export function hiddenTests(data: Data, changed: Set<number>, old: Map<number, number>, from: number,
+                            to: number): { units: Set<number>; hidden: Set<number> } {
+  const users = new Map<number, Set<number>>();
+  for (const e of data.edges) {
+    if (e.source === e.target || !data.types[e.source].test || !data.types[e.target].test) continue;
+    if (edgeAt(e, from) === undefined && edgeAt(e, to) === undefined) continue;
+    if (!users.has(e.target)) users.set(e.target, new Set());
+    users.get(e.target)!.add(e.source);
+  }
+  const all = new Set([...changed, ...old.values()]);
+  for (const id of changed) for (const u of users.get(id) ?? []) all.add(u);
+  const found = unitTests(data, all, from, to);
+  const units = new Set([...changed].filter(id => found.has(id) || found.has(old.get(id) ?? -1)));
+  const hidden = new Set([...found, ...units]);
+  const helpers = [...changed].filter(id => data.types[id].test && !units.has(id));
+  for (let more = true; more;) {
+    more = false;
+    for (const id of helpers) {
+      const us = users.get(id);
+      if (hidden.has(id) || !us?.size || ![...us].every(u => hidden.has(u))) continue;
+      hidden.add(id);
+      more = true;
+    }
+  }
+  return { units, hidden: new Set([...hidden].filter(id => changed.has(id))) };
 }
 
 export const RELATED_STEP = 12;
@@ -259,10 +293,15 @@ export function computeView(data: Data, spec: Spec, toggles: Toggles, relatedLim
   const selection = data.selections[spec.key];
   const { from, to } = spec;
   const net = netChanges(data, from, to);
-  const units = toggles.testView ? unitTests(data, new Set(net.keys()), from, to) : new Set<number>();
+  // A moved type keeps its edges: old id → new id.
+  const alias = new Map<number, number>();
+  for (const c of net.values()) if (c.movedFrom !== undefined) alias.set(c.movedFrom, c.type);
+  const old = new Map([...alias].map(([o, n]) => [n, o]));
+  const { units, hidden } = toggles.testView ? hiddenTests(data, new Set(net.keys()), old, from, to)
+    : { units: new Set<number>(), hidden: new Set<number>() };
   const hideUnits = toggles.testView && !toggles.unit;
   // Each view has its own checkboxes: test classes in the production view, production classes in the test view.
-  const visible = (t: TypeInfo) => toggles.testView ? (t.test ? !(hideUnits && units.has(t.id)) : toggles.prod)
+  const visible = (t: TypeInfo) => toggles.testView ? (t.test ? !(hideUnits && hidden.has(t.id)) : toggles.prod)
     : !t.test || toggles.test;
 
   const nodes = new Map<number, ViewNode>();
@@ -286,24 +325,23 @@ export function computeView(data: Data, spec: Spec, toggles: Toggles, relatedLim
     const t = types[c.type];
     if (!nodes.has(t.id) && visible(t)) nodes.set(t.id, { t, role: 'context', score: c.score });
   }
+  // The production classes that a shown test uses at either end of the range. Only those in a package that keeps a
+  // class of the change stay (after the filter below): all of them would flood the map with utility packages.
+  const pkgKey = (t: TypeInfo) => t.module + '|' + pkgOf(t.fqn);
+  const byTests = new Set<number>();
   if (toggles.testView) {
-    // The production classes that a changed test uses at the end of the range, in the packages that the change
-    // touches or uses. All used classes would flood the map with utility packages.
     const tests = new Set([...nodes.values()].filter(n => n.role === 'touched' && n.t.test).map(n => n.t.id));
-    const pkgKey = (t: TypeInfo) => t.module + '|' + pkgOf(t.fqn);
-    const shown = new Set([...nodes.values()].filter(n => n.role !== 'context' && !n.t.test).map(n => pkgKey(n.t)));
     for (const e of data.edges) {
-      if (!tests.has(e.source) || edgeAt(e, to) === undefined) continue;
-      const t = types[e.target], n = nodes.get(t.id);
-      if (t.test || !shown.has(pkgKey(t))) continue;
-      if (!n) nodes.set(t.id, { t, role: 'context', score: 0, testUse: true });
+      if (!tests.has(alias.get(e.source) ?? e.source)) continue;
+      if (edgeAt(e, from) === undefined && edgeAt(e, to) === undefined) continue;
+      const t = types[alias.get(e.target) ?? e.target], n = nodes.get(t.id);
+      if (t.test) continue;
+      if (!n) { nodes.set(t.id, { t, role: 'context', score: 0, testUse: true }); byTests.add(t.id); }
       else if (n.role === 'context') n.testUse = true;
     }
   }
 
   // Edges: compare existence at `from` and `to`. A moved type keeps its edges (old id → new id).
-  const alias = new Map<number, number>();
-  for (const c of net.values()) if (c.movedFrom !== undefined) alias.set(c.movedFrom, c.type);
   const before = new Map<string, number>();
   const after = new Map<string, number>();
   for (const e of data.edges) {
@@ -337,6 +375,9 @@ export function computeView(data: Data, spec: Spec, toggles: Toggles, relatedLim
       if (n.role === 'touched') untested++;
       nodes.delete(id);
     }
+    // A class that came in only because a test uses it needs a package that still holds a class of the change.
+    const kept = new Set([...nodes.values()].filter(n => n.role !== 'context' && !n.t.test).map(n => pkgKey(n.t)));
+    for (const id of byTests) if (!kept.has(pkgKey(types[id]))) nodes.delete(id);
     shownEdges = edges.filter(e => nodes.has(e.s) && nodes.has(e.t));
   }
   return { spec, nodes, edges: shownEdges,
