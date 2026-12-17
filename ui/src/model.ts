@@ -126,8 +126,8 @@ export interface ProposalSection {
  */
 export interface Spec { key: string; from: number; to: number; label: string; url?: string }
 
-/** prod, test: which classes show. testView: the test view, with tests on top and the classes that they use beneath (a spike). */
-export interface Toggles { prod: boolean; test: boolean; ctx: boolean; moves: boolean; testView: boolean }
+/** prod, test: which classes show. unit: the unit tests, in the test view. testView: the test view, with tests on top and the classes that they use beneath (a spike). */
+export interface Toggles { prod: boolean; test: boolean; unit: boolean; ctx: boolean; moves: boolean; testView: boolean }
 
 export type NodeRole = 'touched' | 'related' | 'context';
 
@@ -155,6 +155,29 @@ export interface View {
   hiddenRelated: number;   // related types not shown because of the cap
   refactorMoves: number;   // refactoring moves in this range (shown only with the toggle, never capped)
   testView: boolean;       // tests get their own package boxes, above the classes that they use
+  unitTests: number;       // changed unit tests in this range (test view), shown or not
+}
+
+/** An integration test: its name ends in IT, or its module is an integration test module. */
+function integrationTest(data: Data, t: TypeInfo): boolean {
+  const mod = data.modules[t.module].split('/').pop() ?? '';
+  return /IT$/.test(t.name) || /(^|[-_.])it$|integration/i.test(mod);
+}
+
+/**
+ * The unit tests among `ids`: a test named after a production class that it uses (XTest uses X), and not an
+ * integration test. A count of the classes that a test uses does not work: a unit test uses 10 to 30.
+ */
+export function unitTests(data: Data, ids: Set<number>, from: number, to: number): Set<number> {
+  const out = new Set<number>();
+  for (const e of data.edges) {
+    if (!ids.has(e.source) || out.has(e.source)) continue;
+    const s = data.types[e.source], t = data.types[e.target];
+    if (!s.test || t.test || !/Tests?$/.test(s.name) || integrationTest(data, s)) continue;
+    if (t.name !== s.name.replace(/Tests?$/, '')) continue;
+    if (edgeAt(e, from) !== undefined || edgeAt(e, to) !== undefined) out.add(e.source);
+  }
+  return out;
 }
 
 export const RELATED_STEP = 12;
@@ -234,10 +257,13 @@ export function computeView(data: Data, spec: Spec, toggles: Toggles, relatedLim
   const types = data.types;
   const selection = data.selections[spec.key];
   const { from, to } = spec;
-  const visible = (t: TypeInfo) => t.test ? toggles.test || toggles.testView : toggles.prod;
+  const net = netChanges(data, from, to);
+  const units = toggles.testView ? unitTests(data, new Set(net.keys()), from, to) : new Set<number>();
+  const hideUnits = toggles.testView && !toggles.unit;
+  const visible = (t: TypeInfo) => t.test ? (toggles.test || toggles.testView) && !(hideUnits && units.has(t.id))
+    : toggles.prod;
 
   const nodes = new Map<number, ViewNode>();
-  const net = netChanges(data, from, to);
   for (const c of net.values()) {
     const t = types[c.type];
     if (!visible(t)) continue;
@@ -295,7 +321,7 @@ export function computeView(data: Data, spec: Spec, toggles: Toggles, relatedLim
     edges.push({ s, t, change, bits: a ?? b ?? 0, muted });
   }
   return { spec, nodes, edges, hiddenRelated: Math.max(0, real.length - relatedLimit), refactorMoves: moves.length,
-    testView: toggles.testView };
+    testView: toggles.testView, unitTests: units.size };
 }
 
 /** PR numbers whose commits change the type, in stack order. */
