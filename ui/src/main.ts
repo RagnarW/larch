@@ -1007,9 +1007,9 @@ function writeHash() {
   add('mopen', list(state.ov.mod, true).map(modShort));
   add('mclosed', list(state.ov.mod, false).map(modShort));
   if (state.toggles.testView) parts.push('persp=tests');
-  if (!state.toggles.prod) parts.push('prod=0');
+  if (state.toggles.testView && !state.toggles.prod) parts.push('prod=0');
   if (state.toggles.testView && !state.toggles.unit) parts.push('unit=0');
-  if (state.toggles.test) parts.push('tests=1');
+  if (!state.toggles.testView && state.toggles.test) parts.push('tests=1');
   if (state.toggles.ctx) parts.push('ctx=1');
   if (state.toggles.moves) parts.push('moves=1');
   if (splitOn()) parts.push('compare');
@@ -1074,11 +1074,11 @@ function applyHash() {
 function syncToggles() {
   $<HTMLInputElement>('t-prod').checked = state.toggles.prod;
   $<HTMLInputElement>('t-unit').checked = state.toggles.unit;
+  $<HTMLInputElement>('t-test').checked = state.toggles.test;
+  // Each view shows only its own checkboxes.
+  $('t-prod').parentElement!.hidden = !state.toggles.testView;
   $('t-unit').parentElement!.hidden = !state.toggles.testView;
-  const test = $<HTMLInputElement>('t-test');
-  test.checked = state.toggles.test || state.toggles.testView;
-  test.disabled = state.toggles.testView;
-  test.parentElement!.classList.toggle('disabled', test.disabled);
+  $('t-test').parentElement!.hidden = state.toggles.testView;
   document.querySelectorAll<HTMLButtonElement>('#persp button').forEach(b =>
     b.classList.toggle('cur', (b.dataset.persp === 'tests') === state.toggles.testView));
   $<HTMLInputElement>('t-ctx').checked = state.toggles.ctx;

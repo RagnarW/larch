@@ -126,7 +126,7 @@ export interface ProposalSection {
  */
 export interface Spec { key: string; from: number; to: number; label: string; url?: string }
 
-/** prod, test: which classes show. unit: the unit tests, in the test view. testView: the test view, with tests on top and the classes that they use beneath (a spike). */
+/** test: test classes, in the production view. prod, unit: production classes and unit tests, in the test view. testView: the test view, with tests on top and the classes that they use beneath (a spike). */
 export interface Toggles { prod: boolean; test: boolean; unit: boolean; ctx: boolean; moves: boolean; testView: boolean }
 
 export type NodeRole = 'touched' | 'related' | 'context';
@@ -261,8 +261,9 @@ export function computeView(data: Data, spec: Spec, toggles: Toggles, relatedLim
   const net = netChanges(data, from, to);
   const units = toggles.testView ? unitTests(data, new Set(net.keys()), from, to) : new Set<number>();
   const hideUnits = toggles.testView && !toggles.unit;
-  const visible = (t: TypeInfo) => t.test ? (toggles.test || toggles.testView) && !(hideUnits && units.has(t.id))
-    : toggles.prod;
+  // Each view has its own checkboxes: test classes in the production view, production classes in the test view.
+  const visible = (t: TypeInfo) => toggles.testView ? (t.test ? !(hideUnits && units.has(t.id)) : toggles.prod)
+    : !t.test || toggles.test;
 
   const nodes = new Map<number, ViewNode>();
   for (const c of net.values()) {
