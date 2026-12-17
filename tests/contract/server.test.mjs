@@ -20,7 +20,7 @@ before(() => {
   root = mkdtempSync(join(tmpdir(), 'cg-contract-'));
   cache = join(root, 'cache');
   dirs = build(join(root, 'repos'), ['clean', 'clean:second', 'clean:dead', 'new-branch', 'local-commits', 'flow',
-    'proposals', 'proposals:etag', 'proposals:compare']);
+    'proposals', 'proposals:etag', 'proposals:edge', 'proposals:compare']);
 });
 after(async () => {
   await Promise.all(servers.map(s => s.stop()));
@@ -117,6 +117,22 @@ test('GET /api/proposal: on demand, ETag and 304, 404 for an unknown name', asyn
   assert.equal(r.status, 200);
   assert.notEqual(r.headers.get('etag'), etag);
   assert.equal((await r.json()).proposal.counted, 2);
+  await s.stop();
+});
+
+test('GET /api/proposal: a planned edge between two classes that the plan does not change is drawn', async () => {
+  const s = await serve('proposals:edge');
+  const dir = dirs['proposals:edge'];
+  const file = join(root, 'edge.json');
+  writeFileSync(file, JSON.stringify({ title: 'Let the app write', base: git(dir, 'rev-parse', '--short=12', 'HEAD'),
+    branch: 'feat/e', summary: 'One edge.', items: [{ id: 'e1', op: 'edge', from: 'org.example.app.App',
+      to: 'org.example.core.Writer', kind: 'uses' }] }));
+  assert.equal(cg(dir, 'proposal', 'save', '--file', file, '--note', 'first', '--name', 'e').code, 0);
+  const q = await (await s.get('/api/proposal?name=e')).json();
+  const fqn = i => q.types[i].fqn;
+  const edge = q.edges.find(e => fqn(e.source) === 'org.example.app.App' && fqn(e.target) === 'org.example.core.Writer');
+  assert.ok(edge, 'the planned edge is in the plan timeline');
+  assert.deepEqual(edge.intervals.map(i => [i.from, i.to]), [[1, undefined]], 'the edge starts at the plan position');
   await s.stop();
 });
 

@@ -379,3 +379,18 @@ test('helpers stay with Unit tests on, and in the production view', () => {
   assert.ok(view(d, TESTS).names.includes('Fixture'));
   assert.ok(view(d, { ...PRODUCTION, test: true, unit: false }).names.includes('Fixture'));
 });
+
+test('an edge added or removed between two classes that the range does not change is drawn', () => {
+  // A plan item `edge` or `unedge` changes no class: the edge itself is the change.
+  const d = timeline({
+    types: ['core:a.Store', 'core:a.Formatter', 'core:a.Repository', 'core:a.Old', 'core:a.Reader'],
+    changed: ['Store'],
+    edges: [['Formatter>Repository', { from: 1 }], ['Formatter>Old', { from: 0, to: 1 }], 'Reader>Repository'],
+    context: ['Formatter', 'Repository', 'Old', 'Reader'],
+  });
+  const { v } = view(d, PRODUCTION);
+  const name = (i: number) => d.types[i].name;
+  const edges = v.edges.map(e => `${name(e.s)}>${name(e.t)} ${e.change}`).sort();
+  // The edge that stays between two context classes is not drawn: it is no change.
+  assert.deepEqual(edges, ['Formatter>Old removed', 'Formatter>Repository added']);
+});

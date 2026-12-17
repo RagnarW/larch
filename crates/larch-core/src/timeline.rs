@@ -1043,6 +1043,11 @@ impl Builder {
                     delta.insert(source.clone(), after.cloned().unwrap_or_default());
                 }
             }
+            // In a commit, a type whose edges change has changed code too. A plan item `edge` or `unedge` changes no
+            // code, so the source of each changed edge counts as touched: else edge_intervals drops the planned edge.
+            if p.kind == "proposal" {
+                touched.extend(delta.keys().cloned());
+            }
         }
         self.positions.push(p);
         self.changes_at.push(events);

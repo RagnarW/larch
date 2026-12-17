@@ -285,7 +285,8 @@ export function edgeAt(e: EdgeInfo, pos: number): number | undefined {
 
 /**
  * The view of a range: touched types, related types (only those that a type touched in the range starts or stops
- * using, so "PR up to commit k" works), context types, and the class edges with a touched type at one end.
+ * using, so "PR up to commit k" works), context types, and the class edges with a touched type at one end or that
+ * the range adds or removes.
  */
 export function computeView(data: Data, spec: Spec, toggles: Toggles, relatedLimit: number): View {
   const types = data.types;
@@ -354,9 +355,10 @@ export function computeView(data: Data, spec: Spec, toggles: Toggles, relatedLim
     const [s, t] = key.split('>').map(Number);
     const ns = nodes.get(s), nt = nodes.get(t);
     if (!ns || !nt || s === t) continue;
-    if (ns.role !== 'touched' && nt.role !== 'touched') continue;
     const b = before.get(key), a = after.get(key);
     const change: EdgeChange = b === undefined ? 'added' : a === undefined ? 'removed' : 'same';
+    // An edge that the range adds or removes is a change of its own: a plan item `edge` changes no class.
+    if (ns.role !== 'touched' && nt.role !== 'touched' && change === 'same') continue;
     const muted = change !== 'same' && (refactorTargets.has(s) || refactorTargets.has(t));
     edges.push({ s, t, change, bits: a ?? b ?? 0, muted });
   }
