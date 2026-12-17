@@ -1,5 +1,9 @@
 # Larch
 
+<p align="center"><img src="docs/images/the-larch.jpg" alt="No. 1: The Larch" width="600"></p>
+
+<p align="center"><i>How to recognise different types of trees from quite a long way away.</i></p>
+
 Larch shows the changes of a branch or a stack of pull requests as an architecture map with a timeline.
 It shows which classes a change adds, removes, moves or changes, and which dependencies it adds or
 removes, one step of the stack at a time.
