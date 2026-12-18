@@ -225,6 +225,18 @@ test('with a split, the compare of each PR uses the slices up to it', () => {
   assert.deepEqual(groups('pr:2'), [['a1', 'a2'], ['a3']]);
   assert.deepEqual(groups('whole'), groups('pr:2'));
 
+  // The same stack with the top PR from a fork: its head branch feat/b is a branch of the fork, so the plan for this
+  // repository's feat/b is not its plan.
+  const stack = JSON.parse(readFileSync(join(root, 'split-stack.json'), 'utf8'));
+  stack.prs[1].isCrossRepository = true;
+  writeFileSync(join(root, 'split-fork.json'), JSON.stringify(stack));
+  res = cg(r, 'index', '--repo', r, '--fixture', join(root, 'split-fork.json'), '--out', out,
+    '--proposals', join(r, TOOL_DIR, 'proposals'));
+  assert.equal(res.code, 0, res.err);
+  const forked = JSON.parse(readFileSync(out, 'utf8'));
+  assert.equal(forked.proposal, undefined, 'no plan is bound');
+  assert.equal(forked.proposals.find(p => p.name === 'split').bound, false);
+
   // A proposal with a version that someone changed by hand: the timeline warns, and the index still works.
   write(r, `${TOOL_DIR}/proposals/broken/index.json`, JSON.stringify({ versions: [{ number: 1, date: '2026-01-01T00:00:00Z', note: 'n' }] }));
   write(r, `${TOOL_DIR}/proposals/broken/v001.json`, JSON.stringify({ title: 'B', base, branch: 'feat/x',

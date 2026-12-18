@@ -116,7 +116,8 @@ pub fn stop_branches(slug: &str, local_default: Option<String>) -> Result<BTreeS
 
 /// The stack that holds pull request `start`, bottom first. It walks down while the base branch is the head branch
 /// of another open pull request, and up while another open pull request has the head branch as its base. Pull
-/// requests from forks are left out: their branch names belong to another repository. Of two candidates it takes the
+/// requests from forks are left out: their branch names belong to another repository. A pull request from a fork is
+/// a stack of one: no pull request of this repository can have its head as the base. Of two candidates it takes the
 /// first in the order of `open`, and adds a warning. The walk never goes through a branch in `stops` (see
 /// [`stop_branches`]): a pull request from `main` into a release branch, or a merge of a release branch into `main`,
 /// is not part of the stacks on those branches.
@@ -130,7 +131,7 @@ pub fn stack(
     let first =
         open.iter().find(|p| p.number == start).ok_or_else(|| format!("PR #{start} is not an open PR in {slug}"))?;
     if first.is_cross_repository {
-        return Err(format!("PR #{start} is from a fork: its branches are not in {slug}").into());
+        return Ok(vec![first.clone()]);
     }
     let is_stop = |branch: &str| stops.contains(branch);
     let mut by_head: HashMap<&str, Vec<&Pr>> = HashMap::new();
@@ -302,12 +303,15 @@ mod tests {
     }
 
     #[test]
-    fn a_pull_request_from_a_fork_has_no_stack() {
-        let mut fork = pr(7, "main", "main");
+    fn a_pull_request_from_a_fork_is_a_stack_of_one() {
+        // The head branch of the fork has the name `a`, as a branch of this repository has: #2 is not on top of it.
+        let mut fork = pr(7, "a", "main");
         fork.is_cross_repository = true;
         let mut warnings = Vec::new();
-        let err = stack(&[pr(1, "a", "main"), fork], 7, "o/r", &stops(&[]), &mut warnings).expect_err("a fork");
-        assert_eq!(err.to_string(), "PR #7 is from a fork: its branches are not in o/r");
+        let found =
+            stack(&[pr(1, "a", "main"), pr(2, "b", "a"), fork], 7, "o/r", &stops(&[]), &mut warnings).expect("a stack");
+        assert_eq!(found.iter().map(|p| p.number).collect::<Vec<_>>(), [7]);
+        assert!(warnings.is_empty());
     }
 
     #[test]

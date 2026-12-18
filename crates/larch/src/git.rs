@@ -80,10 +80,9 @@ impl Git {
         output.status.success().then(|| name.to_string())
     }
 
-    /// Fetches branches from `origin`. Branch names come from GitHub: each one goes after `--` and as
-    /// `refs/heads/<name>`, so git never reads a name as an option or a refspec with a `+` or a `:`.
-    pub fn fetch(&self, branches: &[&str]) -> Result<(), Error> {
-        let refs: Vec<String> = branches.iter().map(|b| format!("refs/heads/{b}")).collect();
+    /// Fetches refs from `origin`. Each ref is a full name (`refs/heads/<branch>`, `refs/pull/<n>/head`) and goes
+    /// after `--`: as branch names come from GitHub, git never reads one as an option or a refspec with a `+` or a `:`.
+    pub fn fetch(&self, refs: &[String]) -> Result<(), Error> {
         let mut args = vec!["fetch", "-q", "origin", "--"];
         args.extend(refs.iter().map(String::as_str));
         self.run(&args).map(|_| ())

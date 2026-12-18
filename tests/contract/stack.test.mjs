@@ -1,6 +1,6 @@
 // Stack discovery through a fake gh. The fake gh (tests/scenarios/fake-gh) prints
 // the open PRs of the stack scenario from a file; the binary finds the stack from one PR, fetches the heads it lacks
-// (also heads named like a git option or refspec), and indexes it. It refuses a PR from a fork and does not walk through
+// (also heads named like a git option or refspec), and indexes it. A PR from a fork is a stack of one. It does not walk through
 // the default branch or a protected branch. A running server picks up a new head on a refresh, or marks the data stale
 // when auto-refresh is off. On a sibling branch its polls build nothing. The sync state follows local commits.
 // Black-box: git, the fake gh on PATH, and the binary (LARCH_BIN).
@@ -75,10 +75,11 @@ test('index --pr fails with the message of gh when gh fails', async () => {
   assert.match(r.err, /fake gh: failing on purpose/);
 });
 
-test('index --pr fails with a message for a PR from a fork', async () => {
-  const r = await cg(['index', '--repo', work, '--pr', '15', '--out', join(root, 'none.json')]);
-  assert.notEqual(r.code, 0);
-  assert.match(r.err, /PR #15 is from a fork: its branches are not in test\/stack/);
+test('index --pr of a PR from a fork is a stack of one: #12 is on feat/a of this repository, not of the fork', async () => {
+  const out = join(root, 'fork.json');
+  const r = await cg(['index', '--repo', work, '--pr', '15', '--out', out]);
+  assert.equal(r.code, 0, r.err);
+  assert.deepEqual(JSON.parse(readFileSync(out, 'utf8')).key.prs, [15]);
 });
 
 /**

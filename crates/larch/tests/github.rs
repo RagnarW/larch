@@ -2,7 +2,8 @@
 //! on the PATH, and the binary. The clone lacks the heads of the two top pull requests, so the index must fetch them.
 //! The top head has a name that git would read as an option. An open pull request from `main` into a release branch
 //! must not join the stack, and the search stops at a protected branch. The default branch comes from gh while the
-//! clone lacks `origin/HEAD`, and from `origin/HEAD` after that.
+//! clone lacks `origin/HEAD`, and from `origin/HEAD` after that. A pull request from a fork is a stack of one, and its
+//! head comes from `refs/pull/N/head`: its branch has the name of a branch of this repository, but is not one.
 #![cfg(unix)]
 
 mod common;
@@ -56,6 +57,13 @@ fn index_pr_finds_the_stack_on_github_and_fetches_what_the_clone_lacks() {
     git(&other, &["commit", "-q", "-m", "Add stats"]);
     git(&other, &["push", "-q", "origin", "HEAD:refs/heads/--depth=1"]);
     let head = |b: &str| out(&origin, &["rev-parse", &format!("refs/heads/{b}")]);
+    // The head of the fork pull request #9: GitHub keeps it as refs/pull/9/head, on no branch.
+    git(&other, &["switch", "-q", "--detach", "origin/main"]);
+    java(&other, "Forked", "Store store;");
+    git(&other, &["add", "."]);
+    git(&other, &["commit", "-q", "-m", "Add a forked class"]);
+    git(&other, &["push", "-q", "origin", "HEAD:refs/pull/9/head"]);
+    let fork_head = out(&other, &["rev-parse", "HEAD"]);
 
     let pr = |number: u32, head_name: &str, base: &str, fork: bool| {
         serde_json::json!({
@@ -68,11 +76,13 @@ fn index_pr_finds_the_stack_on_github_and_fetches_what_the_clone_lacks() {
     std::fs::create_dir_all(&bin).expect("the bin folder");
     let mut release = pr(4, "main", "main", false);
     release["baseRefName"] = "release".into();
+    let mut fork = pr(9, "feat/a", "main", true);
+    fork["headRefOid"] = fork_head.clone().into();
     let list = serde_json::json!([
         pr(3, "--depth=1", "feat/b", false),
         release,
         pr(2, "feat/b", "feat/a", false),
-        pr(9, "feat/a", "main", true),
+        fork,
         pr(1, "feat/a", "main", false)
     ]);
     std::fs::write(bin.join("prs.json"), list.to_string()).expect("the list is written");
@@ -113,13 +123,14 @@ fn index_pr_finds_the_stack_on_github_and_fetches_what_the_clone_lacks() {
     // The clone of an empty origin has no origin/HEAD: gh gives the default branch.
     std::fs::write(bin.join("default"), "main\n").expect("the default branch is written");
 
-    let fork = index("9", false);
-    assert!(!fork.status.success());
-    assert!(String::from_utf8_lossy(&fork.stderr).contains("PR #9 is from a fork: its branches are not in o/shop"));
-
     let timeline = || -> serde_json::Value {
         serde_json::from_str(&std::fs::read_to_string(root.path().join("t.json")).expect("the timeline")).expect("JSON")
     };
+    let fork = index("9", false);
+    assert!(fork.status.success(), "{}", String::from_utf8_lossy(&fork.stderr));
+    assert_eq!(timeline()["key"]["prs"], serde_json::json!([9]), "#2 is not on top of the fork's feat/a");
+    assert_eq!(timeline()["key"]["headOids"], serde_json::json!([fork_head]));
+    assert_eq!(out(&work, &["cat-file", "-t", &fork_head]), "commit", "the head of #9 was fetched");
     let done = index("1", false);
     assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
     let t = timeline();

@@ -230,6 +230,9 @@ pub struct PrInfo {
     pub last_pos: usize,
     pub merge_commits: usize,
     pub description: String,
+    /// A pull request from a fork: its head branch is a branch of the fork, not of this repository.
+    #[serde(skip)]
+    pub fork: bool,
 }
 
 /// The number of the segment of local commits that are not pushed. Pull request numbers start at 1.
@@ -498,6 +501,7 @@ impl Timeline {
                 last_pos: last,
                 merge_commits: s.merge_commits.len(),
                 description: pr.body.clone().unwrap_or_default(),
+                fork: pr.is_cross_repository,
             });
         }
         let mut keep: HashSet<usize> = segment_base_pos.values().copied().collect();
@@ -613,6 +617,7 @@ impl Timeline {
             last_pos: commit_end,
             merge_commits: merges,
             description: String::new(),
+            fork: false,
         });
         self.worktree_info = (top != commit_end).then(|| PrInfo {
             number: WORKTREE,
@@ -627,6 +632,7 @@ impl Timeline {
             last_pos: top,
             merge_commits: 0,
             description: String::new(),
+            fork: false,
         });
         self.local_warnings = warnings;
         Ok(())
@@ -705,8 +711,10 @@ impl Timeline {
             if let Some(b) = self.sync.as_ref().map_or(input.checked_out.clone(), |s| s.branch.clone()) {
                 branches.insert(b);
             }
+            // The head branch of a pull request from a fork has a name of the fork: a proposal of this repository
+            // with the same branch name is not for it.
             if input.top_pr
-                && let Some(top) = self.remote_prs.last()
+                && let Some(top) = self.remote_prs.last().filter(|top| !top.fork)
             {
                 branches.insert(top.head_ref_name.clone());
             }

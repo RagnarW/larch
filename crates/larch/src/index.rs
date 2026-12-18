@@ -44,15 +44,23 @@ fn from_github(git: &Git, start: u32, warnings: &mut Vec<String>) -> Result<Fixt
     Ok(Fixture { repo, base_oid: prs[0].base_ref_oid.clone(), history: None, prs })
 }
 
-/// Fetches from `origin` the head branches whose commits the clone lacks, and the base branch of the bottom pull
-/// request when the clone lacks its commit.
+/// Fetches from `origin` the heads whose commits the clone lacks, and the base branch of the bottom pull request when
+/// the clone lacks its commit. The head of a pull request from a fork is not a branch of `origin`: it comes from
+/// `refs/pull/N/head`, which GitHub keeps for each pull request.
 pub fn fetch_missing(git: &Git, prs: &[Pr]) -> Result<(), Error> {
-    let mut fetch: Vec<&str> = Vec::new();
-    let lacking = prs.iter().filter(|p| !git.has_commit(&p.head_ref_oid)).map(|p| p.head_ref_name.as_str());
-    let base = prs.first().filter(|p| !git.has_commit(&p.base_ref_oid)).map(|p| p.base_ref_name.as_str());
-    for branch in lacking.chain(base) {
-        if !fetch.contains(&branch) {
-            fetch.push(branch);
+    let mut fetch: Vec<String> = Vec::new();
+    let lacking = prs.iter().filter(|p| !git.has_commit(&p.head_ref_oid)).map(|p| {
+        if p.is_cross_repository {
+            format!("refs/pull/{}/head", p.number)
+        } else {
+            format!("refs/heads/{}", p.head_ref_name)
+        }
+    });
+    let base =
+        prs.first().filter(|p| !git.has_commit(&p.base_ref_oid)).map(|p| format!("refs/heads/{}", p.base_ref_name));
+    for r in lacking.chain(base) {
+        if !fetch.contains(&r) {
+            fetch.push(r);
         }
     }
     if fetch.is_empty() { Ok(()) } else { git.fetch(&fetch) }
