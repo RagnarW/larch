@@ -350,3 +350,18 @@ test('a file nested 50000 levels deep is a file that cannot be read, not a crash
   assert.equal(res.code, 0, res.err);
   assert.ok(!JSON.parse(res.out).types.some(t => t.fqn === 'org.example.core.Deep'), 'the deep file gives no type');
 });
+
+test('a file nested 15000 levels deep, below the limit, is read on the stack of a parser thread', () => {
+  // A default thread stack of 2 MiB holds about 5000 levels: this fails when the parser threads lose their stack.
+  const r = splitRepo;
+  const n = 15_000;
+  git(r, 'switch', '-q', '-c', 'deep-ok', 'dev');
+  write(r, 'core/src/main/java/org/example/core/DeepOk.java',
+    `package org.example.core;\npublic class DeepOk { int f() { return ${'('.repeat(n)}1${')'.repeat(n)}; } }\n`);
+  git(r, 'add', '.');
+  git(r, 'commit', '-q', '-m', 'Add a deep file below the limit');
+  const res = cg(r, 'facts', '--repo', r, '--at', 'HEAD');
+  git(r, 'switch', '-q', 'dev');
+  assert.equal(res.code, 0, res.err);
+  assert.ok(JSON.parse(res.out).types.some(t => t.fqn === 'org.example.core.DeepOk'), 'the file is read');
+});
