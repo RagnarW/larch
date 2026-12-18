@@ -39,6 +39,11 @@ fn is_sha(s: &str) -> bool {
 }
 
 impl Git {
+    /// The working tree, as the caller named it.
+    pub fn repo(&self) -> &Path {
+        &self.repo
+    }
+
     pub fn new(repo: &Path) -> Self {
         Self {
             repo: repo.to_path_buf(),

@@ -19,49 +19,90 @@ pub fn no_link(path: &Path) -> Result<(), Error> {
     }
 }
 
-/// An error when the way to the folder `dir` goes through a symbolic link inside a git working tree: a pull request
-/// can add such a link (for example `.larch` or `.larch/proposals` to the home folder), to make a command read or
-/// write outside the repository. A link outside every working tree, such as `/tmp` on macOS, is the user's own, and is
-/// followed.
+/// The most links on the way to a folder, as the system allows.
+const MAX_LINKS: usize = 40;
+
+/// An error when the way to the folder `dir` goes through a symbolic link inside the working tree `repo`: a pull request
+/// can add such a link (for example `.larch` or `.larch/proposals` to the home folder), to make a command read or write
+/// outside the repository. A link outside `repo`, such as `/tmp` on macOS or a folder above the repository, is the
+/// user's own, and is followed.
 ///
-/// It follows the path one part at a time, as the system does: a trailing `/`, `.`, `..` after a link, or another
-/// case of a name on a file system that ignores case cannot hide a link. A folder that is not there is no error.
-pub fn check_folder(dir: &Path) -> Result<(), Error> {
-    let absolute = if dir.is_absolute() { dir.to_path_buf() } else { std::env::current_dir()?.join(dir) };
+/// It follows the path one part at a time, as the system does, and the target of each link too: a trailing `/`, `.`,
+/// `..` after a link, another case of a name on a file system that ignores case, or a link of the user's that leads
+/// into the repository cannot hide a link in it. A folder that is not there is no error.
+pub fn check_folder(repo: &Path, dir: &Path) -> Result<(), Error> {
+    let repo = Place::of(repo);
+    let start = if dir.is_absolute() { dir.to_path_buf() } else { std::env::current_dir()?.join(dir) };
     let mut real = PathBuf::new();
-    for part in absolute.components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir => {
+    let mut parts: std::collections::VecDeque<PathBuf> =
+        start.components().map(|c| PathBuf::from(c.as_os_str())).collect();
+    let mut links = 0;
+    while let Some(part) = parts.pop_front() {
+        match part.components().next() {
+            Some(Component::RootDir | Component::Prefix(_)) => real = part,
+            Some(Component::ParentDir) => {
                 real.pop();
             }
-            Component::Normal(name) => {
+            Some(Component::Normal(name)) => {
                 real.push(name);
                 if !std::fs::symlink_metadata(&real).is_ok_and(|m| m.file_type().is_symlink()) {
                     continue;
                 }
-                if in_work_tree(&real) {
+                if real.parent().is_some_and(|folder| repo.holds(folder)) {
                     return Err(format!(
-                        "{} is a symbolic link in a git working tree: Larch does not follow it, because a pull request \
-                         can add one",
+                        "{} is a symbolic link in the repository: Larch does not follow it, because a pull request can \
+                         add one",
                         real.display()
                     )
                     .into());
                 }
-                match std::fs::canonicalize(&real) {
-                    Ok(target) => real = target,
-                    Err(_) => return Ok(()),
+                links += 1;
+                if links > MAX_LINKS {
+                    return Err(format!("more than {MAX_LINKS} symbolic links on the way to {}", dir.display()).into());
+                }
+                let Ok(target) = std::fs::read_link(&real) else { return Ok(()) };
+                real.pop();
+                for c in target.components().rev() {
+                    parts.push_front(PathBuf::from(c.as_os_str()));
                 }
             }
-            Component::RootDir | Component::Prefix(_) => real.push(part.as_os_str()),
+            _ => {}
         }
     }
     Ok(())
 }
 
-/// True when a folder above `path` holds `.git`: `path` is in a working tree.
-fn in_work_tree(path: &Path) -> bool {
-    path.ancestors().skip(1).any(|folder| folder.join(".git").exists())
+/// A folder, known by its device and inode, so that another spelling of its path (another case, a link to it) is the
+/// same folder.
+struct Place {
+    path: PathBuf,
+    #[cfg(unix)]
+    id: Option<(u64, u64)>,
+}
+
+impl Place {
+    fn of(path: &Path) -> Place {
+        Place {
+            path: std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()),
+            #[cfg(unix)]
+            id: id_of(path),
+        }
+    }
+
+    /// True when `folder` is this folder or a folder below it.
+    fn holds(&self, folder: &Path) -> bool {
+        #[cfg(unix)]
+        if let Some(id) = self.id {
+            return folder.ancestors().any(|a| id_of(a) == Some(id));
+        }
+        folder.starts_with(&self.path)
+    }
+}
+
+#[cfg(unix)]
+fn id_of(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
 }
 
 /// True when `path` exists, as a file, a folder or a link (a link is not followed).
@@ -129,37 +170,62 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_link_in_a_working_tree_is_refused_in_any_form_of_the_path() {
+    fn a_link_in_the_repository_is_refused_in_any_form_of_the_path() {
         let dir = tempfile::tempdir().expect("a temp folder");
         let home = dir.path().join("home");
         std::fs::create_dir_all(home.join("proposals")).expect("a folder");
         let repo = dir.path().join("repo");
-        std::fs::create_dir_all(repo.join(".git")).expect("a repo");
         std::fs::create_dir_all(repo.join("plans")).expect("a folder");
         std::os::unix::fs::symlink(&home, repo.join(".larch")).expect("a link");
         std::os::unix::fs::symlink(&home, repo.join("plans/linked")).expect("a link");
+        // A link of the user's, outside the repository, that leads into it.
+        let mine = dir.path().join("mine");
+        std::os::unix::fs::symlink(repo.join(".larch"), &mine).expect("a link");
+        let to_repo = dir.path().join("to-repo");
+        std::os::unix::fs::symlink(&repo, &to_repo).expect("a link");
         let r = repo.display();
-        for path in [
+        let mut refused = vec![
             format!("{r}/.larch/proposals"),
             format!("{r}/.larch/proposals/"),
             format!("{r}/./.larch/proposals/."),
             format!("{r}/plans/../.larch/proposals"),
             format!("{r}/plans/linked"),
             format!("{r}/plans/linked/../proposals"),
-        ] {
-            let err = check_folder(Path::new(&path)).expect_err(&path);
-            assert!(err.to_string().contains("because a pull request can add one"), "{path}: {err}");
-        }
+            format!("{}/proposals", mine.display()),
+            format!("{}/.larch/proposals", to_repo.display()),
+        ];
         // A file system that ignores case (the default on macOS) opens .larch as .LARCH.
         if repo.join(".LARCH").exists() {
-            assert!(check_folder(&repo.join(".LARCH/proposals")).is_err(), "another case of the name");
+            refused.push(format!("{r}/.LARCH/proposals"));
         }
-        // No link on the way, or a link outside every working tree (as /tmp on macOS), or no folder at all.
+        for path in refused {
+            let err = check_folder(&repo, Path::new(&path)).expect_err(&path);
+            assert!(err.to_string().contains("because a pull request can add one"), "{path}: {err}");
+        }
+        // No link on the way, a link outside the repository (as /tmp on macOS, or above the repository), or no folder.
         let outside = dir.path().join("outside");
         std::os::unix::fs::symlink(&home, &outside).expect("a link");
         for path in [repo.join("plans"), outside.join("proposals"), outside, repo.join("none/proposals")] {
-            assert!(check_folder(&path).is_ok(), "{}", path.display());
+            assert!(check_folder(&repo, &path).is_ok(), "{}", path.display());
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_above_the_repository_is_the_users_own() {
+        // A home folder that is a git working tree (dotfiles), with the code on another disk through a link.
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let home = dir.path().join("home");
+        let disk = dir.path().join("disk");
+        std::fs::create_dir_all(home.join(".git")).expect("a working tree");
+        std::fs::create_dir_all(disk.join("repo/.larch/proposals")).expect("a repo");
+        std::os::unix::fs::symlink(&disk, home.join("code")).expect("a link");
+        let repo = home.join("code/repo");
+        assert!(check_folder(&repo, &repo.join(".larch/proposals")).is_ok());
+        assert!(check_folder(&repo, &home.join("code/../code/repo/.larch/proposals")).is_ok());
+        let loop_ = dir.path().join("loop");
+        std::os::unix::fs::symlink(&loop_, &loop_).expect("a link to itself");
+        assert!(check_folder(&repo, &loop_).expect_err("a loop").to_string().contains("more than 40 symbolic links"));
     }
 
     #[test]

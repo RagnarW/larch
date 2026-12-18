@@ -320,7 +320,9 @@ impl<'a> Live<'a> {
     /// True when a proposal file changed since the last update (a new version, an agree, a note). The data is made
     /// again; the positions stay. A snapshot of the working tree counts Java files only, so this check is separate.
     pub fn proposals_changed(&mut self) -> Result<bool, Error> {
-        if self.timeline.is_none() || crate::proposals::files_stamp(&self.proposals_dir) == self.proposal_files {
+        if self.timeline.is_none()
+            || crate::proposals::files_stamp(self.git.repo(), &self.proposals_dir) == self.proposal_files
+        {
             return Ok(false);
         }
         self.retry = true;
@@ -425,8 +427,8 @@ impl<'a> Live<'a> {
         }
         let timeline = self.timeline.as_mut().expect("the timeline is built");
         // Read the flow and proposal files again: an edit shows at the next update.
-        timeline.set_flows(crate::flows::files(&self.flows_dir, None));
-        self.proposal_files = crate::proposals::files_stamp(&self.proposals_dir);
+        timeline.set_flows(crate::flows::files(self.git.repo(), &self.flows_dir, None));
+        self.proposal_files = crate::proposals::files_stamp(self.git.repo(), &self.proposals_dir);
         timeline.set_proposals(crate::proposals::read(
             &self.proposals_dir,
             &self.git,

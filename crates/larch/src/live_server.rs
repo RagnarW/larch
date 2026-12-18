@@ -80,6 +80,8 @@ struct Shared {
     port: u16,
     commands: Sender<Command>,
     proposals_dir: PathBuf,
+    /// The working tree, in which the way to the proposals must not go through a link.
+    repo: PathBuf,
     quiet_seconds: u64,
     ui: Option<String>,
 }
@@ -201,6 +203,7 @@ fn serve(
         port,
         commands,
         proposals_dir: options.proposals.clone().unwrap_or_else(|| crate::proposals::dir_of(&repo)),
+        repo: repo.to_path_buf(),
         quiet_seconds: options.quiet.as_secs(),
         ui: ui_build(),
     });
@@ -457,7 +460,7 @@ fn handle(mut request: tiny_http::Request, shared: &Shared) {
 /// comes from the files, so a 304 needs no build.
 fn plan(request: &tiny_http::Request, shared: &Shared) -> Reply {
     let name = query_param(request.url(), "name").unwrap_or_default();
-    let Some(dir) = crate::proposals::folder(&shared.proposals_dir, &name) else {
+    let Some(dir) = crate::proposals::folder(&shared.repo, &shared.proposals_dir, &name) else {
         return Reply::text(404, format!("no proposal {name}"));
     };
     let etag = match crate::proposals::stamp(&dir) {

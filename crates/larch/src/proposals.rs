@@ -47,11 +47,11 @@ fn check_name(name: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// An error when the way to the proposals folder `dir` goes through a symbolic link in a git working tree, such as
-/// `.larch` or `.larch/proposals` (see [`repo_file::check_folder`]): a proposal from a pull request could then read or
-/// write outside the repository.
-fn check_dir(dir: &Path) -> Result<(), Error> {
-    repo_file::check_folder(dir)
+/// An error when the way to the proposals folder `dir` goes through a symbolic link in the working tree `repo`, such
+/// as `.larch` or `.larch/proposals` (see [`repo_file::check_folder`]): a proposal from a pull request could then read
+/// or write outside the repository.
+fn check_dir(repo: &Path, dir: &Path) -> Result<(), Error> {
+    repo_file::check_folder(repo, dir)
 }
 
 impl Store {
@@ -59,7 +59,7 @@ impl Store {
     fn of(repo: &Path, name: &str) -> Result<Store, Error> {
         check_name(name)?;
         let dir = dir_of(repo);
-        check_dir(&dir)?;
+        check_dir(repo, &dir)?;
         let store = Store { dir: dir.join(name) };
         repo_file::no_link(&store.dir)?;
         Ok(store)
@@ -204,7 +204,7 @@ fn parse<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, Error> {
 /// from `git`.
 pub fn load_all(dir: &Path, git: &Git) -> (Vec<Loaded>, Vec<String>) {
     let (mut all, mut warnings) = (Vec::new(), Vec::new());
-    if let Err(e) = check_dir(dir) {
+    if let Err(e) = check_dir(git.repo(), dir) {
         warnings.push(format!("The proposals cannot be read: {e}"));
         return (all, warnings);
     }
@@ -236,8 +236,8 @@ pub fn read(dir: &Path, git: &Git, top_pr: bool) -> Proposals {
 }
 
 /// One proposal by its folder name, or none when `dir` has no such folder (a name with `/` or `..` is never one).
-pub fn folder(dir: &Path, name: &str) -> Option<PathBuf> {
-    check_dir(dir).ok()?;
+pub fn folder(repo: &Path, dir: &Path, name: &str) -> Option<PathBuf> {
+    check_dir(repo, dir).ok()?;
     let list = std::fs::read_dir(dir).ok()?;
     list.filter_map(|e| e.ok())
         .find(|e| e.file_name() == name && e.file_type().is_ok_and(|t| t.is_dir()))
@@ -247,17 +247,17 @@ pub fn folder(dir: &Path, name: &str) -> Option<PathBuf> {
 /// One proposal by its folder name, read. None when there is no such proposal, or it cannot be read (the timeline
 /// warns about it).
 pub fn load(dir: &Path, name: &str, git: &Git) -> Option<Loaded> {
-    let mut p = (Store { dir: folder(dir, name)? }).load().ok()?;
+    let mut p = (Store { dir: folder(git.repo(), dir, name)? }).load().ok()?;
     p.branch_exists = p.version.branch.as_deref().is_some_and(|b| git.branch_exists(b));
     Some(p)
 }
 
 /// The names, sizes and change times of all proposal files. It reads no file, so a tick can check it: a save, an
 /// agree or a note changes it.
-pub fn files_stamp(dir: &Path) -> String {
+pub fn files_stamp(repo: &Path, dir: &Path) -> String {
     let mut lines = Vec::new();
     // A link as .larch or .larch/proposals is not read (the timeline warns): no walk below it at each tick.
-    if check_dir(dir).is_err() {
+    if check_dir(repo, dir).is_err() {
         return String::new();
     }
     let Ok(list) = std::fs::read_dir(dir) else { return String::new() };
@@ -502,9 +502,9 @@ mod tests {
             f.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(secs)).expect("a time");
         };
         set_time(1_000_000);
-        let (files, etag) = (files_stamp(dir.path()), stamp(&proposal).expect("a stamp"));
+        let (files, etag) = (files_stamp(dir.path(), dir.path()), stamp(&proposal).expect("a stamp"));
         set_time(2_000_000);
-        assert_ne!(files_stamp(dir.path()), files, "the same size, another time");
+        assert_ne!(files_stamp(dir.path(), dir.path()), files, "the same size, another time");
         std::fs::write(&file, "bbbb").expect("a file");
         assert_ne!(stamp(&proposal).expect("a stamp"), etag, "the same name and size, other bytes");
     }
@@ -516,10 +516,9 @@ mod tests {
         let elsewhere = dir.path().join("home");
         std::fs::create_dir_all(elsewhere.join("plan")).expect("a folder");
         std::fs::write(elsewhere.join("plan/index.json"), "{}").expect("a file");
-        std::fs::create_dir_all(dir.path().join("repo/.git")).expect("a working tree");
         let larch = dir.path().join("repo/.larch");
         std::fs::create_dir_all(&larch).expect("a folder");
         std::os::unix::fs::symlink(&elsewhere, larch.join("proposals")).expect("a link");
-        assert_eq!(files_stamp(&larch.join("proposals")), "");
+        assert_eq!(files_stamp(&dir.path().join("repo"), &larch.join("proposals")), "");
     }
 }

@@ -16,9 +16,10 @@ pub fn dir_of(repo: &Path) -> PathBuf {
     repo.join(DIR)
 }
 
-/// The JSON files in `dir`, in file name order, each read as a flow. No folder gives no files.
-pub fn read(dir: &Path) -> Vec<(String, Result<Flow, String>)> {
-    if let Err(e) = crate::repo_file::check_folder(dir) {
+/// The JSON files in `dir`, in file name order, each read as a flow. No folder gives no files. `repo`: the working
+/// tree, in which the way to `dir` must not go through a link (see [`crate::repo_file::check_folder`]).
+pub fn read(repo: &Path, dir: &Path) -> Vec<(String, Result<Flow, String>)> {
+    if let Err(e) = crate::repo_file::check_folder(repo, dir) {
         return vec![(DIR.to_string(), Err(e.to_string()))];
     }
     let Ok(list) = std::fs::read_dir(dir) else { return Vec::new() };
@@ -36,9 +37,9 @@ pub fn read(dir: &Path) -> Vec<(String, Result<Flow, String>)> {
         .collect()
 }
 
-/// The flow files of `dir`, with the history window `window` (None: the default window).
-pub fn files(dir: &Path, window: Option<Window>) -> FlowFiles {
-    FlowFiles { files: read(dir), window }
+/// The flow files of `dir` in the working tree `repo`, with the history window `window` (None: the default window).
+pub fn files(repo: &Path, dir: &Path, window: Option<Window>) -> FlowFiles {
+    FlowFiles { files: read(repo, dir), window }
 }
 
 fn load(path: &Path) -> Result<Flow, Error> {
@@ -88,10 +89,10 @@ mod tests {
             std::fs::write(dir.path().join(name), r#"{"id": "x"}"#).expect("a file");
         }
         std::fs::write(dir.path().join("c.json"), "{").expect("a file");
-        let files = read(dir.path());
+        let files = read(dir.path(), dir.path());
         let names: Vec<&str> = files.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, ["a.json", "b.json", "c.json"]);
         assert!(files[0].1.is_ok() && files[2].1.is_err());
-        assert!(read(&dir.path().join("none")).is_empty());
+        assert!(read(dir.path(), &dir.path().join("none")).is_empty());
     }
 }

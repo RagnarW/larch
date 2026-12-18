@@ -94,7 +94,7 @@ pub fn index(
     let segments = timeline::segments(&mut history, &first.base_ref_oid, &fixture.prs, &mut warnings)?;
     let (bottom, net_base) = (segments[0].chain_base.clone(), segments[0].base.clone());
     let mut timeline = Timeline::remote(&mut history, &fixture.repo, &segments, &bottom, &net_base, warnings)?;
-    timeline.set_flows(crate::flows::files(flows, fixture.history));
+    timeline.set_flows(crate::flows::files(repo, flows, fixture.history));
     timeline.set_proposals(crate::proposals::read(&proposals.0, &history.git, proposals.1));
     let mut data = timeline.data(&mut history, crate::clock::now())?;
     data.stats.index_millis = started.elapsed().as_millis() as u64;
