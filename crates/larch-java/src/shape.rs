@@ -300,9 +300,15 @@ fn emit(node: Node, src: &[u8], fp: &mut Fingerprint) {
             }
         }
         "enum_body" | "array_initializer" | "element_value_array_initializer" => {
+            // The kind of the next child that is not a comment, for each child, in one pass from the end: a search
+            // from each child was quadratic on a long run of comments, which a pull request can add.
+            let mut next = vec![None; children.len()];
+            for i in (0..children.len().saturating_sub(1)).rev() {
+                let after = children[i + 1].kind();
+                next[i] = if is_comment(after) { next[i + 1] } else { Some(after) };
+            }
             for (i, child) in children.iter().enumerate() {
-                let next = children[i + 1..].iter().find(|c| !is_comment(c.kind())).map(|c| c.kind());
-                let trailing = child.kind() == "," && matches!(next, Some("}" | "enum_body_declarations"));
+                let trailing = child.kind() == "," && matches!(next[i], Some("}" | "enum_body_declarations"));
                 if !trailing {
                     emit(*child, src, fp);
                 }
@@ -462,5 +468,17 @@ mod tests {
         assert!(!same_body("class A { static public void f() {} }", "class A { public static void f() {} }"));
         assert!(!same_body("class A { int x = (1); }", "class A { int x = 1; }"));
         assert!(!same_body("enum E { X; void f() {} }", "enum E { X; void g() {} }"));
+    }
+
+    #[test]
+    fn a_trailing_comma_after_comments_is_no_change_and_many_comments_take_linear_time() {
+        assert!(same_body("class A { int[] a = {1, 2, /* c */ }; }", "class A { int[] a = {1, 2}; }"));
+        assert!(same_body("enum E { X, /* c */ // d\n ; void f() {} }", "enum E { X; void f() {} }"));
+        assert!(!same_body("class A { int[] a = {1, /* c */ 2}; }", "class A { int[] a = {1}; }"));
+        // A search for the next child from each child was quadratic: 20000 comments took 2 s, 200000 minutes.
+        let many = format!("class A {{ int[] a = {{ 1, {}2 }}; }}", "/**/ ".repeat(100_000));
+        let start = std::time::Instant::now();
+        assert!(same_body(&many, "class A { int[] a = { 1, 2 }; }"));
+        assert!(start.elapsed() < std::time::Duration::from_secs(5), "{:?}", start.elapsed());
     }
 }
