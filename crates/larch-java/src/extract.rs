@@ -68,6 +68,33 @@ impl Default for Extractor {
     }
 }
 
+/// The deepest syntax tree that is read. The walks of the tree recurse, so a deeper tree (thousands of nested brackets,
+/// which a pull request can add to crash Larch) is a file that cannot be read. Deep generated code, such as a chain of
+/// thousands of calls, stays below it. The parser threads have a stack for this depth ([`crate::PARSER_STACK`]).
+pub const MAX_DEPTH: usize = 20_000;
+
+/// The line (from 1) of a node deeper than [`MAX_DEPTH`], if there is one. It walks the tree with a cursor, with no
+/// recursion.
+fn too_deep(root: Node) -> Option<usize> {
+    let mut cursor = root.walk();
+    let mut depth = 0;
+    loop {
+        if depth > MAX_DEPTH {
+            return Some(cursor.node().start_position().row + 1);
+        }
+        if cursor.goto_first_child() {
+            depth += 1;
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return None;
+            }
+            depth -= 1;
+        }
+    }
+}
+
 impl Extractor {
     pub fn new() -> Self {
         let mut parser = Parser::new();
@@ -82,6 +109,10 @@ impl Extractor {
             return failed("the parser gave no result".into());
         };
         let root = tree.root_node();
+        // Before any walk of the tree: the walks recurse, and a tree that is too deep would overflow the stack.
+        if let Some(line) = too_deep(root) {
+            return failed(format!("the code is nested more than {MAX_DEPTH} levels deep at line {line}"));
+        }
         if root.has_error() {
             return failed(first_error(root));
         }
@@ -440,6 +471,34 @@ mod tests {
         assert_eq!(f.wildcard_imports, ["e"]);
         assert_eq!(f.static_import_types, ["f.G", "i.J"]);
         assert_eq!(f.types[0].name, "X");
+    }
+
+    #[test]
+    fn code_nested_too_deep_is_an_error_and_no_crash() {
+        let nested = |n: usize| format!("class A {{\n int f() {{ return {}1{}; }} }}", "(".repeat(n), ")".repeat(n));
+        // Far below the limit, on the stack of a test thread: fine.
+        assert!(facts(&nested(100)).error.is_none());
+        // Over the limit: an error with the line, and no walk that recurses (this runs on the stack of a test thread).
+        let f = facts(&nested(MAX_DEPTH + 10));
+        assert!(f.types.is_empty());
+        assert_eq!(f.error.as_deref(), Some("the code is nested more than 20000 levels deep at line 2"));
+    }
+
+    #[test]
+    fn code_nested_just_below_the_limit_is_read_on_a_parser_thread() {
+        let src = format!(
+            "class A {{ int f() {{ return {}1{}; }} }}",
+            "(".repeat(MAX_DEPTH - 20),
+            ")".repeat(MAX_DEPTH - 20)
+        );
+        let f = std::thread::Builder::new()
+            .stack_size(crate::PARSER_STACK)
+            .spawn(move || facts(&src))
+            .expect("a thread")
+            .join()
+            .expect("no overflow");
+        assert_eq!(f.error, None);
+        assert_eq!(f.types.len(), 1);
     }
 
     #[test]

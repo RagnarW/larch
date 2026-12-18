@@ -83,6 +83,11 @@ impl JavaAnalyser {
     }
 }
 
+/// The stack of a parser thread: the walks of a syntax tree recurse, up to [`extract::MAX_DEPTH`] levels. The default
+/// 2 MiB holds about 5000 levels of nested brackets; this is a wide margin above the limit. It is reserved, and only
+/// the pages that a deep file uses are taken.
+pub const PARSER_STACK: usize = 64 << 20;
+
 /// Reads and parses blobs, in parallel, and puts their facts in the cache.
 fn parse<'a>(
     missing: &[&'a str],
@@ -92,12 +97,12 @@ fn parse<'a>(
     let contents = blobs.read_blobs(missing)?;
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(missing.len());
     let chunk = missing.len().div_ceil(threads);
-    Ok(std::thread::scope(|scope| {
+    std::thread::scope(|scope| -> Result<Vec<(&'a str, FileFacts)>, Error> {
         let handles: Vec<_> = missing
             .chunks(chunk)
             .map(|ids| {
                 let contents = &contents;
-                scope.spawn(move || {
+                std::thread::Builder::new().stack_size(PARSER_STACK).spawn_scoped(scope, move || {
                     let mut extractor = Extractor::new();
                     ids.iter()
                         .map(|id| {
@@ -114,9 +119,14 @@ fn parse<'a>(
                         .collect::<Vec<_>>()
                 })
             })
-            .collect();
-        handles.into_iter().flat_map(|h| h.join().expect("a parser thread does not panic")).collect()
-    }))
+            .collect::<Result<Vec<_>, _>>()?;
+        // A panic in a parser thread is an error of this analysis, not a panic of the caller (the live server).
+        let mut facts = Vec::new();
+        for h in handles {
+            facts.extend(h.join().map_err(|_| "a parser thread stopped with a panic")?);
+        }
+        Ok(facts)
+    })
 }
 
 fn cache_key(blob: &str) -> String {

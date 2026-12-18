@@ -335,3 +335,17 @@ test('proposal files from a pull request cannot make a command read or write out
   rmSync(join(proposals, 'away'));
   rmSync(join(proposals, 'linked'), { recursive: true });
 });
+
+test('a file nested 50000 levels deep is a file that cannot be read, not a crash', () => {
+  const r = splitRepo;
+  const n = 50_000;
+  git(r, 'switch', '-q', '-c', 'deep', 'dev');
+  write(r, 'core/src/main/java/org/example/core/Deep.java',
+    `package org.example.core;\npublic class Deep { int f() { return ${'('.repeat(n)}1${')'.repeat(n)}; } }\n`);
+  git(r, 'add', '.');
+  git(r, 'commit', '-q', '-m', 'Add a deep file');
+  const res = cg(r, 'facts', '--repo', r, '--at', 'HEAD');
+  git(r, 'switch', '-q', 'dev');
+  assert.equal(res.code, 0, res.err);
+  assert.ok(!JSON.parse(res.out).types.some(t => t.fqn === 'org.example.core.Deep'), 'the deep file gives no type');
+});
