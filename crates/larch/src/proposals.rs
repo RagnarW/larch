@@ -255,6 +255,10 @@ pub fn load(dir: &Path, name: &str, git: &Git) -> Option<Loaded> {
 /// agree or a note changes it.
 pub fn files_stamp(dir: &Path) -> String {
     let mut lines = Vec::new();
+    // A link as .larch or .larch/proposals is not read (the timeline warns): no walk below it at each tick.
+    if check_dir(dir).is_err() {
+        return String::new();
+    }
     let Ok(list) = std::fs::read_dir(dir) else { return String::new() };
     for d in list.filter_map(|e| e.ok()).filter(|e| e.file_type().is_ok_and(|t| t.is_dir())) {
         let Ok(files) = std::fs::read_dir(d.path()) else { continue };
@@ -502,5 +506,18 @@ mod tests {
         assert_ne!(files_stamp(dir.path()), files, "the same size, another time");
         std::fs::write(&file, "bbbb").expect("a file");
         assert_ne!(stamp(&proposal).expect("a stamp"), etag, "the same name and size, other bytes");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_stamp_does_not_walk_below_a_linked_proposals_folder() {
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let elsewhere = dir.path().join("home");
+        std::fs::create_dir_all(elsewhere.join("plan")).expect("a folder");
+        std::fs::write(elsewhere.join("plan/index.json"), "{}").expect("a file");
+        let larch = dir.path().join("repo/.larch");
+        std::fs::create_dir_all(&larch).expect("a folder");
+        std::os::unix::fs::symlink(&elsewhere, larch.join("proposals")).expect("a link");
+        assert_eq!(files_stamp(&larch.join("proposals")), "");
     }
 }
