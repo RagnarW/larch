@@ -346,7 +346,9 @@ fn static_access(scope: Node, src: &[u8], refs: &mut BTreeMap<String, u8>) {
                 add(refs, name, BODY);
             }
         }
-        "field_access" => {
+        // Only a short chain of names can be a type name. The check stops after MAX_NAME_PARTS steps: dotted() on each
+        // field access of a long chain (a.a.a..., which a pull request can add) copied the chain again and again.
+        "field_access" if is_short_name_chain(scope) => {
             let name = dotted(scope, src);
             if is_qualified_type(&name) {
                 add(refs, name, BODY);
@@ -354,6 +356,28 @@ fn static_access(scope: Node, src: &[u8], refs: &mut BTreeMap<String, u8>) {
         }
         _ => {}
     }
+}
+
+/// The most parts of a name that can be a type name: no package and type have more.
+const MAX_NAME_PARTS: usize = 64;
+
+/// True for a chain of field accesses down to an identifier, with at most [`MAX_NAME_PARTS`] parts: `a.b.Thing`. It
+/// walks at most that many steps.
+fn is_short_name_chain(node: Node) -> bool {
+    let mut part = node;
+    for _ in 0..MAX_NAME_PARTS {
+        match part.kind() {
+            "identifier" => return true,
+            "field_access" if part.child_by_field_name("field").is_some_and(|f| f.kind() == "identifier") => {
+                match part.child_by_field_name("object") {
+                    Some(object) => part = object,
+                    None => return false,
+                }
+            }
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// A method call or field access with `super` or `this` after its object: `Api.super.run()`, `Outer.this`.
@@ -526,13 +550,18 @@ mod tests {
     }
 
     #[test]
-    fn a_long_chain_of_calls_and_deep_generics_take_linear_time() {
-        // A loop of Node::parent took hours on these: about 1 s for 1000 calls, 30 s for 2000, cubic.
+    fn long_chains_and_deep_generics_take_linear_time() {
+        // A loop of Node::parent took hours on the calls (about 1 s for 1000, 30 s for 2000, cubic), and dotted() on
+        // each field access of the chains of fields took minutes (3 s for 4000, quadratic).
         let chain = format!("class A {{ String f(Object x) {{ return x{}; }} }}", ".toString()".repeat(5_000));
+        let fields = format!("class C {{ Object f() {{ return a{}; }} }}", ".a".repeat(5_000));
+        let mixed = format!("class D {{ Object f() {{ return x{}; }} }}", ".toString().a".repeat(2_500));
         let generics = format!("class B {{ {}String{} g; }}", "java.util.List<".repeat(3_000), ">".repeat(3_000));
         let run = move || {
             let start = std::time::Instant::now();
             assert_eq!(facts(&chain).types.len(), 1);
+            assert_eq!(facts(&fields).types.len(), 1);
+            assert_eq!(facts(&mixed).types.len(), 1);
             let f = facts(&generics);
             assert!(f.types[0].refs.contains_key("java.util.List"));
             start.elapsed()
