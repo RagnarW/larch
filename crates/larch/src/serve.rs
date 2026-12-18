@@ -22,6 +22,10 @@ pub(crate) struct Ask<'a> {
     pub url: &'a str,
     pub host: Option<&'a str>,
     pub origin: Option<&'a str>,
+    /// The Sec-Fetch-Site header: where the browser says that the request comes from.
+    pub fetch_site: Option<&'a str>,
+    /// The port of this server.
+    pub port: u16,
 }
 
 /// The body of a reply. The timeline and the UI files are shared, not copied for each request.
@@ -129,8 +133,16 @@ pub fn run(timeline: &Path, port: u16, open: bool) -> Result<(), Error> {
         let timeline = Arc::clone(&timeline);
         std::thread::spawn(move || {
             let (host, origin) = (header_of(&request, "Host"), header_of(&request, "Origin"));
+            let fetch_site = header_of(&request, "Sec-Fetch-Site");
             let method = request.method().as_str().to_string();
-            let ask = Ask { method: &method, url: request.url(), host: host.as_deref(), origin: origin.as_deref() };
+            let ask = Ask {
+                method: &method,
+                url: request.url(),
+                host: host.as_deref(),
+                origin: origin.as_deref(),
+                fetch_site: fetch_site.as_deref(),
+                port,
+            };
             let reply = answer(&ask, &timeline, &embedded);
             send(request, reply);
         });
@@ -180,37 +192,62 @@ pub(crate) fn local_host(host: Option<&str>) -> bool {
     name == "127.0.0.1" || name.eq_ignore_ascii_case("localhost") || name == "::1"
 }
 
-/// True for no Origin header, or the origin of a page on this machine: `http://` and a local host name, with any port.
-/// A form or a script on another site sends the origin of that site, and a sandboxed page sends `null`. The Host header
-/// of such a request can still name this machine.
-pub(crate) fn local_origin(origin: Option<&str>) -> bool {
+/// True for no Origin header, or the origin of a page of this server: `http://`, a local host name and the port of
+/// this server. A form or a script on another site sends the origin of that site, and a sandboxed page sends `null`;
+/// a page of another server on this machine (another port, for example the dev server of a pull request) is another
+/// origin too. The Host header of such a request can still name this machine. `npm run dev` sends the origin of this
+/// server (ui/vite.config.ts).
+pub(crate) fn local_origin(origin: Option<&str>, port: u16) -> bool {
     let Some(origin) = origin else { return true };
-    origin.strip_prefix("http://").is_some_and(|host| !host.contains('/') && local_host(Some(host)))
+    origin
+        .strip_prefix("http://")
+        .filter(|host| !host.contains('/') && local_host(Some(host)))
+        .is_some_and(|host| port_of(host) == Some(port))
 }
 
-/// A 403 for a request that a page on another site can make (see [`local_host`] and [`local_origin`]).
-pub(crate) fn refuse(host: Option<&str>, origin: Option<&str>) -> Option<Reply> {
-    if !local_host(host) {
+/// The port of a host and port (`localhost:7000`, `[::1]:7000`); 80 when there is none.
+fn port_of(host: &str) -> Option<u16> {
+    let rest = match host.strip_prefix('[') {
+        Some(inner) => inner.split_once(']')?.1,
+        None => host.find(':').map_or("", |i| &host[i..]),
+    };
+    match rest.strip_prefix(':') {
+        Some(port) => port.parse().ok(),
+        None if rest.is_empty() => Some(80),
+        None => None,
+    }
+}
+
+/// A 403 for a request that a page on another site, or of another server on this machine, can make: a Host that does
+/// not name this machine (see [`local_host`]), an Origin that is not a page of this server (see [`local_origin`]), or,
+/// for the API, a Sec-Fetch-Site that a browser sends for a request from another origin. A GET from an `<img>`, a
+/// `<script>` or a link on another page has no Origin, but the browser says `cross-site` or `same-site` for it.
+/// `path`: the decoded path, so that `/%61pi/` is the API too.
+pub(crate) fn refuse(ask: &Ask, path: &str) -> Option<Reply> {
+    if !local_host(ask.host) {
         return Some(Reply::text(403, "not a local host name".into()));
     }
-    if !local_origin(origin) {
-        return Some(Reply::text(403, "not a local origin".into()));
+    if !local_origin(ask.origin, ask.port) {
+        return Some(Reply::text(403, "not a page of this server".into()));
+    }
+    if path.starts_with("/api/") && ask.fetch_site.is_some_and(|site| site != "same-origin" && site != "none") {
+        return Some(Reply::text(403, "not a request of a page of this server".into()));
     }
     None
 }
 
 /// The reply for one request.
 fn answer(ask: &Ask, timeline: &Arc<[u8]>, files: &Files) -> Reply {
-    if let Some(reply) = refuse(ask.host, ask.origin) {
+    let path = match path_of(ask.url) {
+        Ok(path) => path,
+        Err(reply) => return reply,
+    };
+    if let Some(reply) = refuse(ask, &path) {
         return reply;
     }
     if !read_only(ask.method) {
         return Reply::wrong_method("GET, HEAD");
     }
-    let path = match path_of(ask.url) {
-        Ok(path) => path,
-        Err(reply) => return reply,
-    };
     if path == "/api/timeline" {
         return Reply::json(200, Body::Shared(Arc::clone(timeline)));
     }
@@ -327,7 +364,11 @@ mod tests {
     }
 
     fn ask(method: &str, url: &str, host: Option<&str>) -> Reply {
-        answer(&Ask { method, url, host, origin: None }, &Arc::from(&b"{\"key\":1}"[..]), &files)
+        answer(
+            &Ask { method, url, host, origin: None, fetch_site: None, port: 7000 },
+            &Arc::from(&b"{\"key\":1}"[..]),
+            &files,
+        )
     }
 
     fn get(url: &str) -> Reply {
@@ -392,27 +433,43 @@ mod tests {
     }
 
     #[test]
-    fn only_pages_on_this_machine_are_answered() {
-        for origin in ["http://localhost", "http://127.0.0.1:5173", "http://[::1]:7000", "http://LOCALHOST:1"] {
-            assert!(local_origin(Some(origin)), "{origin}");
+    fn only_pages_of_this_server_are_answered() {
+        for origin in ["http://localhost:7000", "http://127.0.0.1:7000", "http://[::1]:7000", "http://LOCALHOST:7000"] {
+            assert!(local_origin(Some(origin), 7000), "{origin}");
         }
+        assert!(local_origin(Some("http://localhost"), 80), "no port is port 80");
         for origin in [
             "http://evil.example",
-            "https://localhost",
-            "http://localhost.evil.example",
-            "http://localhost/x",
+            "http://evil.example:7000",
+            "https://localhost:7000",
+            "http://localhost.evil.example:7000",
+            "http://localhost:7000/x",
+            "http://localhost",
+            "http://localhost:3000",
+            "http://127.0.0.1:5173",
+            "http://[::1]:70000",
+            "http://localhost:7000x",
             "null",
             "",
         ] {
-            assert!(!local_origin(Some(origin)), "{origin}");
+            assert!(!local_origin(Some(origin), 7000), "{origin}");
         }
-        assert!(local_origin(None));
-        let reply = answer(
-            &Ask { method: "GET", url: "/", host: Some("localhost"), origin: Some("http://evil.example") },
-            &Arc::from(&b"{}"[..]),
-            &files,
-        );
-        assert_eq!(reply.status, 403);
+        assert!(local_origin(None, 7000));
+        let ask = |origin: Option<&'static str>, fetch_site: Option<&'static str>, url: &'static str| {
+            let ask = Ask { method: "GET", url, host: Some("localhost:7000"), origin, fetch_site, port: 7000 };
+            answer(&ask, &Arc::from(&b"{}"[..]), &files).status
+        };
+        assert_eq!(ask(Some("http://evil.example"), None, "/"), 403);
+        assert_eq!(ask(Some("http://localhost:3000"), None, "/api/timeline"), 403, "another local server");
+        // A GET from an <img> or <script> on another page has no Origin; the browser says where it comes from.
+        for site in ["cross-site", "same-site"] {
+            assert_eq!(ask(None, Some(site), "/api/timeline"), 403, "{site}");
+            assert_eq!(ask(None, Some(site), "/%61pi/timeline"), 403, "{site}, encoded");
+            assert_eq!(ask(None, Some(site), "/"), 200, "{site}: a link to the page opens it");
+        }
+        for site in [Some("same-origin"), Some("none"), None] {
+            assert_eq!(ask(None, site, "/api/timeline"), 200, "{site:?}");
+        }
     }
 
     #[test]

@@ -23,7 +23,7 @@ use crate::clock;
 use crate::git::Git;
 use crate::live::{self, Live, Options, Remote};
 use crate::serve::{
-    Body, Reply, embedded, file, header_of, open_browser, path_of, query_param, read_only, refuse, send, ui_build,
+    Ask, Body, Reply, embedded, file, header_of, open_browser, path_of, query_param, read_only, refuse, send, ui_build,
     warn_without_ui,
 };
 use crate::server_file::ServerFile;
@@ -31,6 +31,7 @@ use larch_core::{Cache, Error, NoCache};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -73,6 +74,10 @@ struct Shared {
     state: Mutex<State>,
     /// One sender for each open event stream.
     clients: Mutex<Vec<Sender<String>>>,
+    /// The number of open event streams. Each holds a thread, so there are at most [`MAX_STREAMS`].
+    streams: AtomicUsize,
+    /// The port of this server, for the check of the Origin header.
+    port: u16,
     commands: Sender<Command>,
     proposals_dir: PathBuf,
     quiet_seconds: u64,
@@ -192,6 +197,8 @@ fn serve(
     let shared = Arc::new(Shared {
         state: Mutex::new(State { auto_refresh: true, ..State::default() }),
         clients: Mutex::new(Vec::new()),
+        streams: AtomicUsize::new(0),
+        port,
         commands,
         proposals_dir: options.proposals.clone().unwrap_or_else(|| crate::proposals::dir_of(&repo)),
         quiet_seconds: options.quiet.as_secs(),
@@ -379,14 +386,24 @@ fn check_github(shared: &Shared, interval: Duration) {
 }
 
 fn handle(mut request: tiny_http::Request, shared: &Shared) {
-    if let Some(reply) = refuse(header_of(&request, "Host").as_deref(), header_of(&request, "Origin").as_deref()) {
-        return send(request, reply);
-    }
     let method = request.method().as_str().to_string();
     let path = match path_of(request.url()) {
         Ok(path) => path,
         Err(reply) => return send(request, reply),
     };
+    let (host, origin) = (header_of(&request, "Host"), header_of(&request, "Origin"));
+    let fetch_site = header_of(&request, "Sec-Fetch-Site");
+    let ask = Ask {
+        method: &method,
+        url: request.url(),
+        host: host.as_deref(),
+        origin: origin.as_deref(),
+        fetch_site: fetch_site.as_deref(),
+        port: shared.port,
+    };
+    if let Some(reply) = refuse(&ask, &path) {
+        return send(request, reply);
+    }
     let get = read_only(&method);
     let post = method == "POST";
     let reply = match path.as_str() {
@@ -461,7 +478,23 @@ fn plan(request: &tiny_http::Request, shared: &Shared) -> Reply {
 }
 
 /// An event stream: the status first, then each event, and a comment every 15 s so that the connection stays open.
+/// The most event streams that are open at the same time. A page has one; each holds a thread.
+const MAX_STREAMS: usize = 32;
+
+/// One open event stream, counted in [`Shared::streams`] until it is dropped.
+struct Stream<'a>(&'a AtomicUsize);
+
+impl Drop for Stream<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 fn events(request: tiny_http::Request, shared: &Shared) {
+    let _stream = Stream(&shared.streams);
+    if shared.streams.fetch_add(1, Ordering::SeqCst) >= MAX_STREAMS {
+        return send(request, Reply::text(503, format!("more than {MAX_STREAMS} event streams are open")));
+    }
     let (client, messages) = mpsc::channel::<String>();
     // Join first, then read the status: an event between the two waits in the channel, and is not lost.
     shared.clients.lock().unwrap_or_else(|e| e.into_inner()).push(client);

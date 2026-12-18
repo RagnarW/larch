@@ -134,7 +134,60 @@ test('a request from a page on another site is 403, also with a local Host', asy
   assert.equal(await post('/api/autorefresh', 'http://localhost.evil.example', 'false'), 403);
   assert.equal((await s.status()).autoRefresh, true, 'the refused request changed nothing');
   assert.equal(await post('/api/autorefresh', `http://localhost:${port}`, 'true'), 200, 'the page of the server');
+  // A page of another server on this machine, for example the dev server of a pull request, is another origin.
+  assert.equal(await post('/api/autorefresh', `http://localhost:${+port === 3000 ? 3001 : 3000}`, 'false'), 403);
+  assert.equal((await s.status()).autoRefresh, true, 'the refused request changed nothing');
+  // A GET from an <img> or a <script> on another page has no Origin: the browser says where it comes from.
+  const get = (path, site) => raw(port, `GET ${path} HTTP/1.1\r\nHost: localhost:${port}\r\n`
+    + `Sec-Fetch-Site: ${site}\r\nConnection: close\r\n\r\n`);
+  for (const site of ['cross-site', 'same-site']) {
+    assert.equal(await get('/api/timeline', site), 403, site);
+    assert.equal(await get('/%61pi/timeline', site), 403, `${site}, encoded`);
+  }
+  assert.equal(await get('/api/timeline', 'same-origin'), 200);
+  assert.equal(await get('/api/timeline', 'none'), 200, 'typed in the address bar');
 });
+
+test('at most 32 event streams are open; a closed one makes room', async () => {
+  const port = new URL(s.url).port;
+  /** Opens an event stream. Resolves to its status and the socket, which stays open. */
+  const open = () => new Promise((resolve, reject) => {
+    const socket = connect(port, '127.0.0.1');
+    let answer = '';
+    socket.on('connect', () => socket.write(`GET /api/events HTTP/1.1\r\nHost: localhost:${port}\r\n\r\n`));
+    socket.on('data', d => {
+      answer += d;
+      if (answer.includes('\r\n')) resolve({ status: +answer.split(' ')[1], socket });
+    });
+    socket.on('error', reject);
+  });
+  const streams = [];
+  try {
+    // Other tests and the test helper can hold streams too: open until the first 503.
+    let last;
+    while (streams.length <= 32 && (last = await open()).status === 200) streams.push(last);
+    streams.push(last);
+    assert.equal(last.status, 503, `refused after ${streams.length - 1} streams`);
+    assert.ok(streams.length - 1 <= 32, 'at most 32');
+    streams.shift().socket.destroy();
+    // The server sees the closed stream at its next write: a keep-alive every 15 s, or the next status.
+    assert.equal(await post(port, '/api/autorefresh', 'true'), 200);
+    let again;
+    for (let i = 0; i < 100 && again?.status !== 200; i++) {
+      again?.socket.destroy();
+      again = await open();
+      if (again.status !== 200) await new Promise(r => setTimeout(r, 100));
+    }
+    streams.push(again);
+    assert.equal(again.status, 200, 'a closed stream makes room');
+  } finally {
+    for (const x of streams) x.socket.destroy();
+  }
+});
+
+/** A POST of body to path, from the page of the server. Returns the status. */
+const post = (port, path, body) => raw(port, `POST ${path} HTTP/1.1\r\nHost: localhost:${port}\r\n`
+  + `Origin: http://localhost:${port}\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`);
 
 test('a new file shows also when the git config hides new files', async () => {
   git(repo, 'config', 'status.showUntrackedFiles', 'no');
