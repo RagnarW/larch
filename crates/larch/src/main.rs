@@ -193,10 +193,15 @@ fn main() -> ExitCode {
                 (None, Some(file)) => index::Source::Fixture(file),
                 (None, None) => unreachable!("clap requires --pr or --fixture"),
             };
-            let flows = flows.unwrap_or_else(|| flows::dir_of(&repo));
-            let top_pr = proposals.is_some();
-            let proposals = (proposals.unwrap_or_else(|| proposals::dir_of(&repo)), top_pr);
-            with_cache(|cache| index::index(&repo, source, &out, &flows, &proposals, cache)).map(|()| ExitCode::SUCCESS)
+            // The top of the working tree, as for serve and proposal: the check of links in the repository is against
+            // it, not against a folder in it (which a pull request can make a link).
+            working_tree(repo).and_then(|repo| {
+                let flows = flows.unwrap_or_else(|| flows::dir_of(&repo));
+                let top_pr = proposals.is_some();
+                let proposals = (proposals.unwrap_or_else(|| proposals::dir_of(&repo)), top_pr);
+                with_cache(|cache| index::index(&repo, source, &out, &flows, &proposals, cache))
+                    .map(|()| ExitCode::SUCCESS)
+            })
         }
         Command::Serve { timeline: Some(timeline), port, no_open, .. } => {
             serve::run(&timeline, port, !no_open).map(|()| ExitCode::SUCCESS)

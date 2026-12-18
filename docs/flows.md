@@ -12,6 +12,10 @@ One JSON file for each flow, in `<working tree>/.larch/flows/`. `larch index --f
 A file that is not a flow gives a warning on the timeline; the other flows still show. A field that is missing or
 `null` gets the default value (an empty text or list, 0, false).
 
+A pull request can add files to this folder, so Larch does not follow a symbolic link in the repository on the way to
+it (`.larch` or `.larch/flows`), also one that you made yourself, and reads only regular files of at most 4 MiB that
+are not links. A link outside the repository, such as `/tmp` on macOS, is followed.
+
 ## Size limit
 
 At most 15 steps and at most 5 lanes. Split a larger concept into two flows.

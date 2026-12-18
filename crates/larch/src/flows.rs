@@ -42,8 +42,10 @@ pub fn files(repo: &Path, dir: &Path, window: Option<Window>) -> FlowFiles {
     FlowFiles { files: read(repo, dir), window }
 }
 
+/// A flow file, read as a file from the repository: a regular file of at most 4 MiB, not a link. A FIFO or a link that
+/// a pull request adds to `.larch/flows` is an error, also when the user names it.
 fn load(path: &Path) -> Result<Flow, Error> {
-    Ok(serde_json::from_str(&std::fs::read_to_string(path)?)?)
+    Ok(serde_json::from_str(&crate::repo_file::read_text(path)?)?)
 }
 
 /// `larch flow check`: prints the counts, or each problem on a line of its own. Exit 0 when there is no problem.

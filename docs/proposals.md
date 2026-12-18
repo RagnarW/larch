@@ -22,6 +22,15 @@ the timeline when the branch of the version that counts is the checked-out branc
 branch of the top pull request). When two proposals name that branch, the first in name order binds. The page lists all proposals and opens any of them on its own base. Only the
 compare with the code needs the branch.
 
+A pull request can add files to these folders, so Larch reads them with care:
+
+- It does not follow a symbolic link in the repository on the way to the proposals folder: not `.larch`, not
+  `.larch/proposals`, and not a proposal folder. This is also true for a link that you made yourself and that git does
+  not track, as a pull request can add the same link. A link outside the repository, such as `/tmp` on macOS, is
+  followed.
+- Each file must be a regular file of at most 4 MiB, and not a link.
+- A proposal name is one folder name: not empty, not first a `.`, no `/` or `\`, and not last `.lock`.
+
 ## The version file
 
 ```json

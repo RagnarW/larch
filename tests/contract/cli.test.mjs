@@ -2,7 +2,7 @@
 // proposal command with its output, its exit code and bad input. Black-box: the binary (LARCH_BIN) and files.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -248,6 +248,11 @@ test('with a split, the compare of each PR uses the slices up to it', () => {
   assert.deepEqual(viaLink.warnings.filter(w => w.includes('cannot be read')), []);
   assert.ok(viaLink.proposals.some(p => p.name === 'split'));
 
+  // --repo can name a folder in the working tree: the index reads .larch at the top of the working tree, as serve does.
+  res = cg(r, 'index', '--repo', join(r, 'core'), '--fixture', join(root, 'split-stack.json'), '--out', out);
+  assert.equal(res.code, 0, res.err);
+  assert.ok(JSON.parse(readFileSync(out, 'utf8')).proposals.some(p => p.name === 'split'), 'the proposals of the top');
+
   // A proposal with a version that someone changed by hand: the timeline warns, and the index still works.
   write(r, `${TOOL_DIR}/proposals/broken/index.json`, JSON.stringify({ versions: [{ number: 1, date: '2026-01-01T00:00:00Z', note: 'n' }] }));
   write(r, `${TOOL_DIR}/proposals/broken/v001.json`, JSON.stringify({ title: 'B', base, branch: 'feat/x',
@@ -380,4 +385,20 @@ test('a file nested 15000 levels deep, below the limit, is read on the stack of 
   git(r, 'switch', '-q', 'dev');
   assert.equal(res.code, 0, res.err);
   assert.ok(JSON.parse(res.out).types.some(t => t.fqn === 'org.example.core.DeepOk'), 'the file is read');
+});
+
+test('flow check reads no link and no FIFO, as a pull request can add them to .larch/flows', () => {
+  const flows = join(repo, TOOL_DIR, 'flows');
+  mkdirSync(flows, { recursive: true });
+  const secret = join(root, 'secret.json');
+  writeFileSync(secret, '{"name": "secret"}');
+  symlinkSync(secret, join(flows, 'linked.json'));
+  let r = cg(repo, 'flow', 'check', '--repo', repo, '--file', join(flows, 'linked.json'));
+  assert.equal(r.code, 1);
+  assert.match(r.err, /linked\.json is a symbolic link/);
+  execFileSync('mkfifo', [join(flows, 'fifo.json')]);
+  r = cg(repo, 'flow', 'check', '--repo', repo, '--file', join(flows, 'fifo.json'));
+  assert.equal(r.code, 1, 'no wait for a writer');
+  assert.match(r.err, /fifo\.json is not a regular file/);
+  rmSync(flows, { recursive: true });
 });

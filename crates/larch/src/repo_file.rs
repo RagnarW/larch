@@ -60,7 +60,9 @@ pub fn check_folder(repo: &Path, dir: &Path) -> Result<(), Error> {
                 if links > MAX_LINKS {
                     return Err(format!("more than {MAX_LINKS} symbolic links on the way to {}", dir.display()).into());
                 }
-                let Ok(target) = std::fs::read_link(&real) else { return Ok(()) };
+                // The link changed after the look at it: an error, not a path that no one checked.
+                let target = std::fs::read_link(&real)
+                    .map_err(|e| format!("cannot read the symbolic link {}: {e}", real.display()))?;
                 real.pop();
                 for c in target.components().rev() {
                     parts.push_front(PathBuf::from(c.as_os_str()));
