@@ -47,19 +47,12 @@ fn check_name(name: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// An error when the way to the proposals folder `dir` goes through a symbolic link in the working tree `repo`, such
-/// as `.larch` or `.larch/proposals` (see [`repo_file::check_folder`]): a proposal from a pull request could then read
-/// or write outside the repository.
-fn check_dir(repo: &Path, dir: &Path) -> Result<(), Error> {
-    repo_file::check_folder(repo, dir)
-}
-
 impl Store {
     /// The proposal `name` of the working tree at `repo`, after the checks of the name and the folders.
     fn of(repo: &Path, name: &str) -> Result<Store, Error> {
         check_name(name)?;
         let dir = dir_of(repo);
-        check_dir(repo, &dir)?;
+        repo_file::check_folder(repo, &dir)?;
         let store = Store { dir: dir.join(name) };
         repo_file::no_link(&store.dir)?;
         Ok(store)
@@ -204,7 +197,7 @@ fn parse<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, Error> {
 /// from `git`.
 pub fn load_all(dir: &Path, git: &Git) -> (Vec<Loaded>, Vec<String>) {
     let (mut all, mut warnings) = (Vec::new(), Vec::new());
-    if let Err(e) = check_dir(git.repo(), dir) {
+    if let Err(e) = repo_file::check_folder(git.repo(), dir) {
         warnings.push(format!("The proposals cannot be read: {e}"));
         return (all, warnings);
     }
@@ -237,7 +230,7 @@ pub fn read(dir: &Path, git: &Git, top_pr: bool) -> Proposals {
 
 /// One proposal by its folder name, or none when `dir` has no such folder (a name with `/` or `..` is never one).
 pub fn folder(repo: &Path, dir: &Path, name: &str) -> Option<PathBuf> {
-    check_dir(repo, dir).ok()?;
+    repo_file::check_folder(repo, dir).ok()?;
     let list = std::fs::read_dir(dir).ok()?;
     list.filter_map(|e| e.ok())
         .find(|e| e.file_name() == name && e.file_type().is_ok_and(|t| t.is_dir()))
@@ -257,7 +250,7 @@ pub fn load(dir: &Path, name: &str, git: &Git) -> Option<Loaded> {
 pub fn files_stamp(repo: &Path, dir: &Path) -> String {
     let mut lines = Vec::new();
     // A link as .larch or .larch/proposals is not read (the timeline warns): no walk below it at each tick.
-    if check_dir(repo, dir).is_err() {
+    if repo_file::check_folder(repo, dir).is_err() {
         return String::new();
     }
     let Ok(list) = std::fs::read_dir(dir) else { return String::new() };

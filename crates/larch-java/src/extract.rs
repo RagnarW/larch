@@ -545,7 +545,9 @@ mod tests {
     }
 
     #[test]
-    fn code_nested_just_below_the_limit_is_read_on_a_parser_thread() {
+    fn code_nested_just_below_the_limit_is_read_on_a_stack_of_the_parser_size() {
+        // This thread has the stack of a parser thread; the contract test of 15000 levels checks that the parser
+        // threads have it.
         let src = format!(
             "class A {{ int f() {{ return {}1{}; }} }}",
             "(".repeat(MAX_DEPTH - 20),

@@ -30,6 +30,8 @@ const MAX_LINKS: usize = 40;
 /// It follows the path one part at a time, as the system does, and the target of each link too: a trailing `/`, `.`,
 /// `..` after a link, another case of a name on a file system that ignores case, or a link of the user's that leads
 /// into the repository cannot hide a link in it. A folder that is not there is no error.
+///
+/// Unix only: on other systems, where Larch is not built, it refuses no link.
 pub fn check_folder(repo: &Path, dir: &Path) -> Result<(), Error> {
     let repo = Place::of(repo);
     let start = if dir.is_absolute() { dir.to_path_buf() } else { std::env::current_dir()?.join(dir) };

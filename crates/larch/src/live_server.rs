@@ -480,7 +480,6 @@ fn plan(request: &tiny_http::Request, shared: &Shared) -> Reply {
     }
 }
 
-/// An event stream: the status first, then each event, and a comment every 15 s so that the connection stays open.
 /// The most event streams that are open at the same time. A page has one; each holds a thread.
 const MAX_STREAMS: usize = 32;
 
@@ -493,6 +492,8 @@ impl Drop for Stream<'_> {
     }
 }
 
+/// An event stream: the status first, then each event, and a comment every 15 s so that the connection stays open.
+/// More than [`MAX_STREAMS`] at the same time is 503.
 fn events(request: tiny_http::Request, shared: &Shared) {
     let _stream = Stream(&shared.streams);
     if shared.streams.fetch_add(1, Ordering::SeqCst) >= MAX_STREAMS {

@@ -90,7 +90,11 @@ folder before `src/`, or `.` when `src/` is at the root. `main` is main code; `t
 code.
 
 **Parse errors.** A file with a syntax error gives no types. tree-sitter reads past errors and gives a part of the
-tree: Larch does not use that part.
+tree: Larch does not use that part. A file nested more than 20000 levels deep also gives no types, with an error: the
+walks of the tree recurse, and a pull request can add such a file to crash Larch. The parser threads have a 64 MiB
+stack, so deep generated code below the limit is read. The walks are linear in the size of the file: a chain of
+calls, of fields or of type arguments, and a run of comments, cost no more than other code. A name with more than 64
+parts is no reference.
 
 **Types.** Only top-level types are types. A nested, local or anonymous type belongs to its top-level type. When two
 files declare the same FQN, the first in path order wins, but main code wins over test code.
@@ -454,9 +458,14 @@ GET  /*                the UI
 
 - The same rules as step 3: 127.0.0.1 only, 403 for a `Host` that does not name this machine, 400 for `..`. A path
   that changes state takes POST only, the others GET and HEAD only; a wrong method is 405 with `Allow`.
-- 403 also for an `Origin` that is not a page on this machine (`http://` and a local host name, any port). A form on
-  another site can post to 127.0.0.1 with a good `Host`; the browser then sends the origin of that site, or `null`.
-  Both servers (`--repo` and `--timeline`) have this rule.
+- 403 also for an `Origin` that is not a page of this server (`http://`, a local host name, and the port of this
+  server). A form on another site can post to 127.0.0.1 with a good `Host`; the browser then sends the origin of that
+  site, or `null`. A page of another server on this machine (another port, for example the dev server of a pull
+  request) is another origin too. `npm run dev` sends the origin of this server, and only for its own page.
+- 403 for a path below `/api/` with a `Sec-Fetch-Site` of `cross-site` or `same-site`, on the decoded path. A GET from
+  an `<img>`, a `<script>` or a link on another page has no `Origin`, but the browser says where it comes from. A link
+  to the page itself still opens it. Both servers (`--repo` and `--timeline`) have these rules.
+- At most 32 event streams are open; another one is 503. Each stream holds a thread.
 - Each tick (`--tick-ms`, 500 by default) checks HEAD and the working tree. A new commit or a new live snapshot
   builds only the new positions at the end; the positions before stay, with their graphs. Another branch (with no
   `--pr`) builds everything again, because the branch can have another pull request. After a failed build for a
@@ -528,6 +537,10 @@ larch index ... [--flows DIR]
 
 The format, the check and the `flows` section are in [flows.md](flows.md).
 
+A pull request can add flow files, so Larch reads them as files from the repository (`crates/larch/src/repo_file.rs`):
+the way to the folder must not go through a symbolic link in the repository, and each file must be a regular file of
+at most 4 MiB that is not a link. `flow check --file` reads its file the same way.
+
 - Flow files are in `<working tree>/.larch/flows/`. `index` reads them from there, or from `--flows DIR`. Live mode
   reads them again at each update of the timeline: an edit of a flow shows at the next change of a Java file, the
   next commit or branch switch, or a refresh. An edit of a flow file alone does not start an update.
@@ -593,6 +606,17 @@ The format, the compare and the commands are in [proposals.md](proposals.md); th
   of the user does not change. The other files that changed leave out `.larch`.
 - The commands that change files hold a lock file next to the proposal folder, and write through a rename, so that
   two commands at the same time lose no version. Each version is checked when it is read.
+- **Files from a pull request.** A pull request can add files below `.larch`, also from a fork. A command must not read
+  or write outside the repository through them (`crates/larch/src/repo_file.rs`):
+  - The way to the proposals folder must not go through a symbolic link in the repository (`.larch`,
+    `.larch/proposals`). The check follows the path one part at a time, as the system does, and finds the repository
+    by device and inode. A link outside the repository (`/tmp` on macOS, a folder above the repository) is followed.
+  - A proposal folder must not be a link. Each file is opened with `O_NOFOLLOW` and `O_NONBLOCK`, and must be a
+    regular file of at most 4 MiB. A new file is written with `create_new` and a rename.
+  - A name is one folder name: not empty, not first a `.`, no `/`, `\` or control character, not last `.lock`.
+  - Known limits: a link that the user makes in the repository is refused too, as a pull request can add the same
+    link. A committed `<name>.lock` makes the commands on that proposal wait 10 s and fail. The check and the use of a
+    path are two steps, so a checkout during a command can change a folder between them.
 - Known limit: a plan view is built on the thread that owns the live state. A plan whose base graph is not kept
   delays the next tick, and a plan asked for during a long build waits for it. The graphs hold `Rc`, so another
   thread cannot share them.

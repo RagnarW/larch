@@ -29,8 +29,9 @@ Status: early. These commands work:
 - `larch serve` serves the live timeline of the working tree and the UI on 127.0.0.1, and opens it in the browser: the
   stack of the open pull request of the checked-out branch (or the branch compared with its base), then the commits
   that are not pushed and snapshots of the working tree. It follows edits, commits and branch switches, and checks
-  GitHub for new heads. `larch snapshot` keeps the working tree now as a snapshot, for a hook at the end of an agent's
-  turn.
+  GitHub for new heads. A pull request from a fork is a stack of one; for one that you checked out (`gh pr checkout
+  N`), give its number with `--pr N`, as its branch belongs to the fork. `larch snapshot` keeps the working tree now as
+  a snapshot, for a hook at the end of an agent's turn.
 - `larch serve --timeline FILE` serves a stored timeline instead: the map of one pull request, one commit, or the
   whole stack.
 - `larch proposal save|agree|restore|note|realized|check|guide --name NAME` keeps a planned architecture change as
