@@ -40,11 +40,10 @@ fn check_name(name: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// An error when the proposals folder `dir`, or `.larch` above it, is a symbolic link: a proposal from a pull request
-/// could then read or write outside the repository.
+/// An error when the proposals folder `dir` is `.larch/proposals` of a repository and it, or `.larch`, is a symbolic
+/// link: a proposal from a pull request could then read or write outside the repository.
 fn check_dir(dir: &Path) -> Result<(), Error> {
-    repo_file::no_link(dir)?;
-    dir.parent().map_or(Ok(()), repo_file::no_link)
+    repo_file::check_larch_dir(dir)
 }
 
 impl Store {

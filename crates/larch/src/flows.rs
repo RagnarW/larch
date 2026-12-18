@@ -18,8 +18,7 @@ pub fn dir_of(repo: &Path) -> PathBuf {
 
 /// The JSON files in `dir`, in file name order, each read as a flow. No folder gives no files.
 pub fn read(dir: &Path) -> Vec<(String, Result<Flow, String>)> {
-    if let Err(e) = crate::repo_file::no_link(dir).and_then(|()| dir.parent().map_or(Ok(()), crate::repo_file::no_link))
-    {
+    if let Err(e) = crate::repo_file::check_larch_dir(dir) {
         return vec![(DIR.to_string(), Err(e.to_string()))];
     }
     let Ok(list) = std::fs::read_dir(dir) else { return Vec::new() };

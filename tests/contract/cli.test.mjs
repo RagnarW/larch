@@ -238,6 +238,16 @@ test('with a split, the compare of each PR uses the slices up to it', () => {
   assert.equal(forked.proposal, undefined, 'no plan is bound');
   assert.equal(forked.proposals.find(p => p.name === 'split').bound, false);
 
+  // A folder that the user names can be below a link (as /tmp is on macOS): it is read, with no warning.
+  const named = join(root, 'named-proposals');
+  symlinkSync(join(r, TOOL_DIR), named);
+  res = cg(r, 'index', '--repo', r, '--fixture', join(root, 'split-stack.json'), '--out', out,
+    '--proposals', join(named, 'proposals'));
+  assert.equal(res.code, 0, res.err);
+  const viaLink = JSON.parse(readFileSync(out, 'utf8'));
+  assert.deepEqual(viaLink.warnings.filter(w => w.includes('cannot be read')), []);
+  assert.ok(viaLink.proposals.some(p => p.name === 'split'));
+
   // A proposal with a version that someone changed by hand: the timeline warns, and the index still works.
   write(r, `${TOOL_DIR}/proposals/broken/index.json`, JSON.stringify({ versions: [{ number: 1, date: '2026-01-01T00:00:00Z', note: 'n' }] }));
   write(r, `${TOOL_DIR}/proposals/broken/v001.json`, JSON.stringify({ title: 'B', base, branch: 'feat/x',

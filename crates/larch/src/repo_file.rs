@@ -19,6 +19,21 @@ pub fn no_link(path: &Path) -> Result<(), Error> {
     }
 }
 
+/// An error when `dir` is the folder `.larch/<name>` of a repository and it, or `.larch`, is a symbolic link: a pull
+/// request can add such a link, to make a command read or write outside the repository. Another folder is one that the
+/// user names (`--proposals`, `--flows`): it can be a link, for example below `/tmp` on macOS.
+pub fn check_larch_dir(dir: &Path) -> Result<(), Error> {
+    let in_repo = dir.parent().and_then(Path::file_name).is_some_and(|n| n == ".larch");
+    if !in_repo {
+        return Ok(());
+    }
+    let why = "Larch does not follow a link below .larch, because a pull request can add one";
+    for path in [Some(dir), dir.parent()].into_iter().flatten() {
+        no_link(path).map_err(|e| format!("{e}. {why}"))?;
+    }
+    Ok(())
+}
+
 /// True when `path` exists, as a file, a folder or a link (a link is not followed).
 pub fn exists(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok()
@@ -81,6 +96,24 @@ fn open(path: &Path, options: &mut OpenOptions) -> Result<File, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_link_in_the_larch_folder_of_a_repository_is_refused() {
+        let dir = tempfile::tempdir().expect("a temp folder");
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::create_dir_all(elsewhere.join("proposals")).expect("a folder");
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("a repo");
+        std::os::unix::fs::symlink(&elsewhere, repo.join(".larch")).expect("a link");
+        let err = check_larch_dir(&repo.join(".larch/proposals")).expect_err("a link as .larch");
+        assert!(err.to_string().contains("because a pull request can add one"), "{err}");
+        // A folder that the user names can be below a link.
+        let named = dir.path().join("named");
+        std::os::unix::fs::symlink(&elsewhere, &named).expect("a link");
+        assert!(check_larch_dir(&named.join("proposals")).is_ok());
+        assert!(check_larch_dir(&named).is_ok());
+    }
 
     #[test]
     fn a_regular_file_is_read_and_appended_to() {
