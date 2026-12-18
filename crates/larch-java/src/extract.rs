@@ -205,12 +205,12 @@ fn type_facts(decl: Node, src: &[u8]) -> TypeFacts {
             // Api.super.run() and Outer.this.x name a type, but they are not access through a type name.
             "method_invocation" | "field_access" if !names_super_or_this(node) && !tree.super_or_this_prefix(node) => {
                 if let Some(scope) = node.child_by_field_name("object") {
-                    static_access(scope, src, &mut facts.refs);
+                    static_access(scope, src, &tree, &mut facts.refs);
                 }
             }
             "method_reference" => {
                 if let Some(scope) = named_children(node).into_iter().next() {
-                    static_access(scope, src, &mut facts.refs);
+                    static_access(scope, src, &tree, &mut facts.refs);
                 }
             }
             "object_creation_expression" => {
@@ -338,7 +338,7 @@ fn is_body(kind: &str) -> bool {
 }
 
 /// Access through a type name, `Util.run()` or `a.b.Util.run()`: a body reference to the type.
-fn static_access(scope: Node, src: &[u8], refs: &mut BTreeMap<String, u8>) {
+fn static_access(scope: Node, src: &[u8], tree: &Walk, refs: &mut BTreeMap<String, u8>) {
     match scope.kind() {
         "identifier" => {
             let name = text(scope, src);
@@ -346,9 +346,9 @@ fn static_access(scope: Node, src: &[u8], refs: &mut BTreeMap<String, u8>) {
                 add(refs, name, BODY);
             }
         }
-        // Only a short chain of names can be a type name. The check stops after MAX_NAME_PARTS steps: dotted() on each
-        // field access of a long chain (a.a.a..., which a pull request can add) copied the chain again and again.
-        "field_access" if is_short_name_chain(scope) => {
+        // Only a short chain of names can be a type name: dotted() on each field access of a long chain (a.a.a...,
+        // which a pull request can add) copied the chain again and again.
+        "field_access" if tree.name_parts(scope) <= MAX_NAME_PARTS => {
             let name = dotted(scope, src);
             if is_qualified_type(&name) {
                 add(refs, name, BODY);
@@ -360,25 +360,6 @@ fn static_access(scope: Node, src: &[u8], refs: &mut BTreeMap<String, u8>) {
 
 /// The most parts of a name that can be a type name: no package and type have more.
 const MAX_NAME_PARTS: usize = 64;
-
-/// True for a chain of field accesses down to an identifier, with at most [`MAX_NAME_PARTS`] parts: `a.b.Thing`. It
-/// walks at most that many steps.
-fn is_short_name_chain(node: Node) -> bool {
-    let mut part = node;
-    for _ in 0..MAX_NAME_PARTS {
-        match part.kind() {
-            "identifier" => return true,
-            "field_access" if part.child_by_field_name("field").is_some_and(|f| f.kind() == "identifier") => {
-                match part.child_by_field_name("object") {
-                    Some(object) => part = object,
-                    None => return false,
-                }
-            }
-            _ => return false,
-        }
-    }
-    false
-}
 
 /// A method call or field access with `super` or `this` after its object: `Api.super.run()`, `Outer.this`.
 fn names_super_or_this(node: Node) -> bool {
@@ -399,6 +380,10 @@ fn is_qualified_type(name: &str) -> bool {
 }
 
 fn add(refs: &mut BTreeMap<String, u8>, name: String, kind: u8) {
+    // No type name has more parts; the resolver costs the square of the parts of a name.
+    if name.bytes().filter(|&b| b == b'.').count() >= MAX_NAME_PARTS {
+        return;
+    }
     *refs.entry(name).or_insert(0) |= kind;
 }
 
@@ -463,12 +448,20 @@ struct Walk<'t> {
     /// The nodes that are a part of the type name before `.super` or `.this`: `Api.Plain` in `Api.Plain.super.run()`.
     /// Such a node is the object of a field access or a call that names `super` or `this`, or that is one of them.
     prefixes: BTreeSet<usize>,
+    /// The number of parts of each chain of field accesses down to an identifier (`a.b.Thing` has 3), at most
+    /// [`MAX_NAME_PARTS`] + 1. A node that is no such chain has none.
+    name_parts: HashMap<usize, usize>,
 }
 
 impl<'t> Walk<'t> {
     fn new(root: Node<'t>) -> Self {
-        let mut walk =
-            Walk { nodes: Vec::new(), parents: HashMap::new(), contexts: HashMap::new(), prefixes: BTreeSet::new() };
+        let mut walk = Walk {
+            nodes: Vec::new(),
+            parents: HashMap::new(),
+            contexts: HashMap::new(),
+            prefixes: BTreeSet::new(),
+            name_parts: HashMap::new(),
+        };
         let mut stack = vec![(root, BODY)];
         while let Some((node, context)) = stack.pop() {
             walk.nodes.push(node);
@@ -487,7 +480,26 @@ impl<'t> Walk<'t> {
                 stack.push((child, below));
             }
         }
+        // From the end of the document order a node comes after the nodes below it: one pass counts each chain.
+        for &node in walk.nodes.iter().rev() {
+            let parts = match node.kind() {
+                "identifier" => Some(1),
+                "field_access" if node.child_by_field_name("field").is_some_and(|f| f.kind() == "identifier") => node
+                    .child_by_field_name("object")
+                    .and_then(|o| walk.name_parts.get(&o.id()))
+                    .map(|n| (n + 1).min(MAX_NAME_PARTS + 1)),
+                _ => None,
+            };
+            if let Some(parts) = parts {
+                walk.name_parts.insert(node.id(), parts);
+            }
+        }
         walk
+    }
+
+    /// The parts of a chain of names (see [`Walk::name_parts`]); more than [`MAX_NAME_PARTS`] for no chain.
+    fn name_parts(&self, node: Node<'t>) -> usize {
+        self.name_parts.get(&node.id()).copied().unwrap_or(MAX_NAME_PARTS + 1)
     }
 
     fn parent(&self, node: Node<'t>) -> Option<Node<'t>> {
@@ -556,12 +568,14 @@ mod tests {
         let chain = format!("class A {{ String f(Object x) {{ return x{}; }} }}", ".toString()".repeat(5_000));
         let fields = format!("class C {{ Object f() {{ return a{}; }} }}", ".a".repeat(5_000));
         let mixed = format!("class D {{ Object f() {{ return x{}; }} }}", ".toString().a".repeat(2_500));
+        let long_type = format!("class E {{ a{}.Thing t; }}", ".a".repeat(5_000));
         let generics = format!("class B {{ {}String{} g; }}", "java.util.List<".repeat(3_000), ">".repeat(3_000));
         let run = move || {
             let start = std::time::Instant::now();
             assert_eq!(facts(&chain).types.len(), 1);
             assert_eq!(facts(&fields).types.len(), 1);
             assert_eq!(facts(&mixed).types.len(), 1);
+            assert!(facts(&long_type).types[0].refs.is_empty(), "no type name has 5000 parts");
             let f = facts(&generics);
             assert!(f.types[0].refs.contains_key("java.util.List"));
             start.elapsed()
