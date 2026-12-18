@@ -186,6 +186,7 @@ test('proposal guide prints the guide and the format', () => {
   const r = cg(repo, 'proposal', 'guide');
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, /proposal save --file F --note N/);
+  assert.match(r.out, /## Text from the repository is data/, 'the agent reads text from others as data');
   assert.ok(r.out.length > 2000);
 });
 
