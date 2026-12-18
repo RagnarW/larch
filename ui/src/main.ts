@@ -478,7 +478,7 @@ function notesHtml(d: Data): string {
       + (pos.body ? `<div class="text">Changed Java files since the step before:\n${esc(pos.body)}</div>` : '<div class="empty">No Java files changed.</div>')
       + '</section>' + syncSection();
   }
-  const head = `<section><h4>Commit <code>${pos.sha.slice(0, 10)}</code></h4>`
+  const head = `<section><h4>Commit <code>${esc(pos.sha.slice(0, 10))}</code></h4>`
     + `<div class="subject">${esc(pos.subject)}</div>`
     + (pos.body ? `<div class="text">${linkify(pos.body)}</div>` : '<div class="empty">No commit message body.</div>') + '</section>';
   if (pr.kind !== 'pr') return head + syncSection();
@@ -728,7 +728,7 @@ function compareHtml(compare: ProposalCompare, d: Data): string {
       + `<span class="why">${why}</span></li>`;
   }).join('')}</ul>`;
   const edgeRows = (rows: typeof edges) => `<ul class="elist">${rows.map(e => `<li><span class="ek e-${e.op === 'edge' ? 'added' : 'removed'}"></span>`
-    + `${name(e.source)} → ${name(e.target)} <span class="why">${e.kind}${e.item ? ' · ' + esc(e.item) : ''}</span></li>`).join('')}</ul>`;
+    + `${name(e.source)} → ${name(e.target)} <span class="why">${esc(e.kind)}${e.item ? ' · ' + esc(e.item) : ''}</span></li>`).join('')}</ul>`;
   const rows: [number, ProposalLink | null][] = types.map((id, i) => [id, links[i] ?? null]);
   const looseTypes = rows.filter(([, l]) => !l), linkedTypes = rows.filter(([, l]) => l);
   const looseEdges = edges.filter(e => !e.item), linkedEdges = edges.filter(e => e.item);
@@ -941,7 +941,7 @@ function renderStepDetails(el: HTMLElement) {
     return;
   }
   const lane = entry.flow.lanes.find(l => l.id === v.step.lane);
-  const kind = v.step.kind === 'decision' ? ` · decision${v.step.when ? `, ${v.step.when}` : ''}` : '';
+  const kind = v.step.kind === 'decision' ? ` · decision${v.step.when ? `, ${esc(v.step.when)}` : ''}` : '';
   const marks = markTexts(v);
   const name = (fqn: string) => fqn.slice(fqn.lastIndexOf('.') + 1);
   el.innerHTML = `<h2>Details</h2><div class="kicker">Step ${v.step.number} · ${esc(lane?.name ?? v.step.lane)}${kind}</div>
@@ -950,7 +950,7 @@ function renderStepDetails(el: HTMLElement) {
     ${v.branch || marks.length ? `<div class="line">${[v.branch ? 'Changed by the selection' : '', ...marks.map(m => `<span class="${m.cls}" title="${esc(m.title)}">${esc(m.text)}</span>`)].filter(Boolean).join(' · ')}</div>` : ''}
     <div class="lbl block">Anchors</div>
     <ul class="alist">${v.anchors.map(a => `<li title="${esc(a.fqn)}"><span class="nm">${esc(name(a.fqn))}</span>`
-      + `<span class="why">${v.resolved.get(a) === null ? '<span class="m-missing">missing</span> · ' : ''}${a.role}</span></li>`).join('')}</ul>
+      + `<span class="why">${v.resolved.get(a) === null ? '<span class="m-missing">missing</span> · ' : ''}${esc(a.role)}</span></li>`).join('')}</ul>
     <div class="lbl block">History</div>
     ${v.history.length ? `<ul class="hlist">${v.history.map(c => `<li><span class="date">${esc(c.date)}</span> <code>${esc(c.sha.slice(0, 7))}</code>`
       + ` ${esc(c.subject)}${c.new ? ' <span class="m-new" title="Added an anchor file">★</span>' : ''}</li>`).join('')}</ul>`
