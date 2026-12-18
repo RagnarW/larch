@@ -4,7 +4,7 @@ use crate::shape;
 use larch_core::Member;
 use larch_core::kind::{BODY, EXTENDS, FIELD, IMPLEMENTS, SIGNATURE};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tree_sitter::{Node, Parser};
 
 /// The facts of one file. A file with a syntax error has only `error`.
@@ -138,7 +138,7 @@ fn failed(error: String) -> FileFacts {
 }
 
 fn first_error(root: Node) -> String {
-    let node = descendants(root).into_iter().find(|n| n.is_error() || n.is_missing()).unwrap_or(root);
+    let node = Walk::new(root).nodes.into_iter().find(|n| n.is_error() || n.is_missing()).unwrap_or(root);
     let at = node.start_position();
     let what = if node.is_missing() { format!("missing {}", node.kind()) } else { "syntax error".to_string() };
     format!("{what} at line {}, column {}", at.row + 1, at.column + 1)
@@ -175,7 +175,8 @@ fn type_facts(decl: Node, src: &[u8]) -> TypeFacts {
         body: shape::body(decl, src),
         ..TypeFacts::default()
     };
-    for node in descendants(decl) {
+    let tree = Walk::new(decl);
+    for &node in &tree.nodes {
         match node.kind() {
             kind if TYPE_DECLARATIONS.contains(&kind) && node.id() != decl.id() => {
                 if let Some(name) = node.child_by_field_name("name") {
@@ -187,13 +188,13 @@ fn type_facts(decl: Node, src: &[u8]) -> TypeFacts {
                     facts.local_names.insert(text(name, src));
                 }
             }
-            "type_identifier" | "scoped_type_identifier" if is_reference(node, src) => {
-                add(&mut facts.refs, dotted(node, src), kind_of(node));
+            "type_identifier" | "scoped_type_identifier" if is_reference(node, src, &tree) => {
+                add(&mut facts.refs, dotted(node, src), kind_of(node, &tree));
             }
             // case Square(Side side): the type of a record pattern is an identifier, not a type.
             "record_pattern" => {
                 if let Some(head) = named_children(node).into_iter().find(|n| is_name(n.kind())) {
-                    add(&mut facts.refs, dotted(head, src), kind_of(head));
+                    add(&mut facts.refs, dotted(head, src), kind_of(head, &tree));
                 }
             }
             "annotation" | "marker_annotation" => {
@@ -202,7 +203,7 @@ fn type_facts(decl: Node, src: &[u8]) -> TypeFacts {
                 }
             }
             // Api.super.run() and Outer.this.x name a type, but they are not access through a type name.
-            "method_invocation" | "field_access" if !names_super_or_this(node) && !is_super_or_this_prefix(node) => {
+            "method_invocation" | "field_access" if !names_super_or_this(node) && !tree.super_or_this_prefix(node) => {
                 if let Some(scope) = node.child_by_field_name("object") {
                     static_access(scope, src, &mut facts.refs);
                 }
@@ -244,11 +245,11 @@ fn type_kind(decl: Node) -> String {
 
 /// A type node that names a type of its own: not the scope or the name part of a qualified type, not the name of a
 /// type parameter, and not `var`.
-fn is_reference(node: Node, src: &[u8]) -> bool {
+fn is_reference(node: Node, src: &[u8], tree: &Walk) -> bool {
     if node.kind() == "type_identifier" && text(node, src) == "var" {
         return false;
     }
-    let Some(parent) = node.parent() else { return true };
+    let Some(parent) = tree.parent(node) else { return true };
     match parent.kind() {
         // a.b.Thing: the parts are not references of their own.
         "scoped_type_identifier" => false,
@@ -256,7 +257,7 @@ fn is_reference(node: Node, src: &[u8]) -> bool {
         // Outer<T>.Inner: Outer is the scope of Inner.
         "generic_type" => {
             let is_head = first_named(parent).is_some_and(|h| h.id() == node.id());
-            let is_scope = parent.parent().is_some_and(|g| {
+            let is_scope = tree.parent(parent).is_some_and(|g| {
                 g.kind() == "scoped_type_identifier" && first_named(g).is_some_and(|s| s.id() == parent.id())
             });
             !(is_head && is_scope)
@@ -266,15 +267,15 @@ fn is_reference(node: Node, src: &[u8]) -> bool {
 }
 
 /// The edge kind of a type reference, from where it is written.
-fn kind_of(node: Node) -> u8 {
+fn kind_of(node: Node, tree: &Walk) -> u8 {
     // A type in the extends or implements list itself, not in its type arguments.
     let mut item = node;
-    while let Some(parent) = item.parent() {
+    while let Some(parent) = tree.parent(item) {
         match parent.kind() {
             "generic_type" if first_named(parent).is_some_and(|h| h.id() == item.id()) => item = parent,
             "annotated_type" => item = parent,
             "superclass" => return EXTENDS,
-            "type_list" => match parent.parent().map(|p| p.kind()) {
+            "type_list" => match tree.parent(parent).map(|p| p.kind()) {
                 Some("super_interfaces") => return IMPLEMENTS,
                 Some("extends_interfaces") => return EXTENDS,
                 _ => break,
@@ -282,21 +283,21 @@ fn kind_of(node: Node) -> u8 {
             _ => break,
         }
     }
-    let mut ancestor = node.parent();
-    while let Some(n) = ancestor {
-        let kind = n.kind();
-        if is_body(kind) {
-            return BODY;
-        }
-        if kind == "field_declaration" || kind == "constant_declaration" {
-            return FIELD;
-        }
-        if MEMBER_DECLARATIONS.contains(&kind) || TYPE_DECLARATIONS.contains(&kind) {
-            return SIGNATURE;
-        }
-        ancestor = n.parent();
+    tree.context(node)
+}
+
+/// The kind of a reference below a node of this kind: a body, a field, a signature (a member or a type declaration),
+/// or none, when the reference takes the kind from the nodes above.
+fn context_of(kind: &str) -> Option<u8> {
+    if is_body(kind) {
+        Some(BODY)
+    } else if kind == "field_declaration" || kind == "constant_declaration" {
+        Some(FIELD)
+    } else if MEMBER_DECLARATIONS.contains(&kind) || TYPE_DECLARATIONS.contains(&kind) {
+        Some(SIGNATURE)
+    } else {
+        None
     }
-    BODY
 }
 
 /// Node kinds that are code: an expression, a statement, or a part of one.
@@ -360,22 +361,6 @@ fn names_super_or_this(node: Node) -> bool {
     let object = node.child_by_field_name("object").map(|o| o.id());
     let mut cursor = node.walk();
     node.children(&mut cursor).any(|c| matches!(c.kind(), "super" | "this") && Some(c.id()) != object)
-}
-
-/// A part of the type name before `.super` or `.this`: `Api.Plain` in `Api.Plain.super.run()`.
-fn is_super_or_this_prefix(node: Node) -> bool {
-    let mut part = node;
-    while let Some(parent) = part.parent() {
-        let is_object = parent.child_by_field_name("object").is_some_and(|o| o.id() == part.id());
-        if !is_object || !matches!(parent.kind(), "field_access" | "method_invocation") {
-            return false;
-        }
-        if names_super_or_this(parent) {
-            return true;
-        }
-        part = parent;
-    }
-    false
 }
 
 /// Lowercase parts, then one part that starts with a capital letter: `a.b.Thing`.
@@ -442,17 +427,56 @@ pub(crate) fn named_children(node: Node) -> Vec<Node> {
     node.named_children(&mut cursor).collect()
 }
 
-/// The node and all nodes below it, in document order.
-fn descendants(root: Node) -> Vec<Node> {
-    let mut out = Vec::new();
-    let mut stack = vec![root];
-    while let Some(node) = stack.pop() {
-        out.push(node);
-        let mut cursor = node.walk();
-        let children: Vec<Node> = node.children(&mut cursor).collect();
-        stack.extend(children.into_iter().rev());
+/// A type declaration and all nodes below it, in document order, with what a walk from the top knows of each node.
+/// `Node::parent` in tree-sitter walks down from the root, so it costs the depth of the node; a loop of it on a chain
+/// of thousands of calls (code that a pull request can add) took hours. Here each answer costs a lookup.
+struct Walk<'t> {
+    nodes: Vec<Node<'t>>,
+    /// The parent of each node below the declaration, by node id.
+    parents: HashMap<usize, Node<'t>>,
+    /// The kind of a reference at each node, from the nearest node above it that sets one (see [`context_of`]).
+    contexts: HashMap<usize, u8>,
+    /// The nodes that are a part of the type name before `.super` or `.this`: `Api.Plain` in `Api.Plain.super.run()`.
+    /// Such a node is the object of a field access or a call that names `super` or `this`, or that is one of them.
+    prefixes: BTreeSet<usize>,
+}
+
+impl<'t> Walk<'t> {
+    fn new(root: Node<'t>) -> Self {
+        let mut walk =
+            Walk { nodes: Vec::new(), parents: HashMap::new(), contexts: HashMap::new(), prefixes: BTreeSet::new() };
+        let mut stack = vec![(root, BODY)];
+        while let Some((node, context)) = stack.pop() {
+            walk.nodes.push(node);
+            walk.contexts.insert(node.id(), context);
+            let below = context_of(node.kind()).unwrap_or(context);
+            let object = node.child_by_field_name("object").map(|o| o.id());
+            let chain = matches!(node.kind(), "field_access" | "method_invocation")
+                && (names_super_or_this(node) || walk.prefixes.contains(&node.id()));
+            let mut cursor = node.walk();
+            let children: Vec<Node> = node.children(&mut cursor).collect();
+            for &child in children.iter().rev() {
+                walk.parents.insert(child.id(), node);
+                if chain && Some(child.id()) == object {
+                    walk.prefixes.insert(child.id());
+                }
+                stack.push((child, below));
+            }
+        }
+        walk
     }
-    out
+
+    fn parent(&self, node: Node<'t>) -> Option<Node<'t>> {
+        self.parents.get(&node.id()).copied()
+    }
+
+    fn context(&self, node: Node<'t>) -> u8 {
+        self.contexts.get(&node.id()).copied().unwrap_or(BODY)
+    }
+
+    fn super_or_this_prefix(&self, node: Node<'t>) -> bool {
+        self.prefixes.contains(&node.id())
+    }
 }
 
 #[cfg(test)]
@@ -499,6 +523,24 @@ mod tests {
             .expect("no overflow");
         assert_eq!(f.error, None);
         assert_eq!(f.types.len(), 1);
+    }
+
+    #[test]
+    fn a_long_chain_of_calls_and_deep_generics_take_linear_time() {
+        // A loop of Node::parent took hours on these: about 1 s for 1000 calls, 30 s for 2000, cubic.
+        let chain = format!("class A {{ String f(Object x) {{ return x{}; }} }}", ".toString()".repeat(5_000));
+        let generics = format!("class B {{ {}String{} g; }}", "java.util.List<".repeat(3_000), ">".repeat(3_000));
+        let run = move || {
+            let start = std::time::Instant::now();
+            assert_eq!(facts(&chain).types.len(), 1);
+            let f = facts(&generics);
+            assert!(f.types[0].refs.contains_key("java.util.List"));
+            start.elapsed()
+        };
+        // On the stack of a parser thread: the walk of a body recurses.
+        let thread = std::thread::Builder::new().stack_size(crate::PARSER_STACK).spawn(run).expect("a thread");
+        let elapsed = thread.join().expect("no panic");
+        assert!(elapsed < std::time::Duration::from_secs(5), "{elapsed:?}");
     }
 
     #[test]
