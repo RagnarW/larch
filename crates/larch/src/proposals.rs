@@ -47,10 +47,11 @@ fn check_name(name: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// An error when the proposals folder `dir` is `.larch/proposals` of a repository and it, or `.larch`, is a symbolic
-/// link: a proposal from a pull request could then read or write outside the repository.
+/// An error when the way to the proposals folder `dir` goes through a symbolic link in a git working tree, such as
+/// `.larch` or `.larch/proposals` (see [`repo_file::check_folder`]): a proposal from a pull request could then read or
+/// write outside the repository.
 fn check_dir(dir: &Path) -> Result<(), Error> {
-    repo_file::check_larch_dir(dir)
+    repo_file::check_folder(dir)
 }
 
 impl Store {
@@ -515,6 +516,7 @@ mod tests {
         let elsewhere = dir.path().join("home");
         std::fs::create_dir_all(elsewhere.join("plan")).expect("a folder");
         std::fs::write(elsewhere.join("plan/index.json"), "{}").expect("a file");
+        std::fs::create_dir_all(dir.path().join("repo/.git")).expect("a working tree");
         let larch = dir.path().join("repo/.larch");
         std::fs::create_dir_all(&larch).expect("a folder");
         std::os::unix::fs::symlink(&elsewhere, larch.join("proposals")).expect("a link");

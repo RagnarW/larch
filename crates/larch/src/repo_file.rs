@@ -6,7 +6,7 @@
 use larch_core::Error;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 /// The largest file that is read: proposals and flows are a few KiB.
 pub const MAX: u64 = 4 << 20;
@@ -19,19 +19,49 @@ pub fn no_link(path: &Path) -> Result<(), Error> {
     }
 }
 
-/// An error when `dir` is the folder `.larch/<name>` of a repository and it, or `.larch`, is a symbolic link: a pull
-/// request can add such a link, to make a command read or write outside the repository. Another folder is one that the
-/// user names (`--proposals`, `--flows`): it can be a link, for example below `/tmp` on macOS.
-pub fn check_larch_dir(dir: &Path) -> Result<(), Error> {
-    let in_repo = dir.parent().and_then(Path::file_name).is_some_and(|n| n == ".larch");
-    if !in_repo {
-        return Ok(());
-    }
-    let why = "Larch does not follow a link below .larch, because a pull request can add one";
-    for path in [Some(dir), dir.parent()].into_iter().flatten() {
-        no_link(path).map_err(|e| format!("{e}. {why}"))?;
+/// An error when the way to the folder `dir` goes through a symbolic link inside a git working tree: a pull request
+/// can add such a link (for example `.larch` or `.larch/proposals` to the home folder), to make a command read or
+/// write outside the repository. A link outside every working tree, such as `/tmp` on macOS, is the user's own, and is
+/// followed.
+///
+/// It follows the path one part at a time, as the system does: a trailing `/`, `.`, `..` after a link, or another
+/// case of a name on a file system that ignores case cannot hide a link. A folder that is not there is no error.
+pub fn check_folder(dir: &Path) -> Result<(), Error> {
+    let absolute = if dir.is_absolute() { dir.to_path_buf() } else { std::env::current_dir()?.join(dir) };
+    let mut real = PathBuf::new();
+    for part in absolute.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                real.pop();
+            }
+            Component::Normal(name) => {
+                real.push(name);
+                if !std::fs::symlink_metadata(&real).is_ok_and(|m| m.file_type().is_symlink()) {
+                    continue;
+                }
+                if in_work_tree(&real) {
+                    return Err(format!(
+                        "{} is a symbolic link in a git working tree: Larch does not follow it, because a pull request \
+                         can add one",
+                        real.display()
+                    )
+                    .into());
+                }
+                match std::fs::canonicalize(&real) {
+                    Ok(target) => real = target,
+                    Err(_) => return Ok(()),
+                }
+            }
+            Component::RootDir | Component::Prefix(_) => real.push(part.as_os_str()),
+        }
     }
     Ok(())
+}
+
+/// True when a folder above `path` holds `.git`: `path` is in a working tree.
+fn in_work_tree(path: &Path) -> bool {
+    path.ancestors().skip(1).any(|folder| folder.join(".git").exists())
 }
 
 /// True when `path` exists, as a file, a folder or a link (a link is not followed).
@@ -99,20 +129,37 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn only_a_link_in_the_larch_folder_of_a_repository_is_refused() {
+    fn a_link_in_a_working_tree_is_refused_in_any_form_of_the_path() {
         let dir = tempfile::tempdir().expect("a temp folder");
-        let elsewhere = dir.path().join("elsewhere");
-        std::fs::create_dir_all(elsewhere.join("proposals")).expect("a folder");
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(home.join("proposals")).expect("a folder");
         let repo = dir.path().join("repo");
-        std::fs::create_dir_all(&repo).expect("a repo");
-        std::os::unix::fs::symlink(&elsewhere, repo.join(".larch")).expect("a link");
-        let err = check_larch_dir(&repo.join(".larch/proposals")).expect_err("a link as .larch");
-        assert!(err.to_string().contains("because a pull request can add one"), "{err}");
-        // A folder that the user names can be below a link.
-        let named = dir.path().join("named");
-        std::os::unix::fs::symlink(&elsewhere, &named).expect("a link");
-        assert!(check_larch_dir(&named.join("proposals")).is_ok());
-        assert!(check_larch_dir(&named).is_ok());
+        std::fs::create_dir_all(repo.join(".git")).expect("a repo");
+        std::fs::create_dir_all(repo.join("plans")).expect("a folder");
+        std::os::unix::fs::symlink(&home, repo.join(".larch")).expect("a link");
+        std::os::unix::fs::symlink(&home, repo.join("plans/linked")).expect("a link");
+        let r = repo.display();
+        for path in [
+            format!("{r}/.larch/proposals"),
+            format!("{r}/.larch/proposals/"),
+            format!("{r}/./.larch/proposals/."),
+            format!("{r}/plans/../.larch/proposals"),
+            format!("{r}/plans/linked"),
+            format!("{r}/plans/linked/../proposals"),
+        ] {
+            let err = check_folder(Path::new(&path)).expect_err(&path);
+            assert!(err.to_string().contains("because a pull request can add one"), "{path}: {err}");
+        }
+        // A file system that ignores case (the default on macOS) opens .larch as .LARCH.
+        if repo.join(".LARCH").exists() {
+            assert!(check_folder(&repo.join(".LARCH/proposals")).is_err(), "another case of the name");
+        }
+        // No link on the way, or a link outside every working tree (as /tmp on macOS), or no folder at all.
+        let outside = dir.path().join("outside");
+        std::os::unix::fs::symlink(&home, &outside).expect("a link");
+        for path in [repo.join("plans"), outside.join("proposals"), outside, repo.join("none/proposals")] {
+            assert!(check_folder(&path).is_ok(), "{}", path.display());
+        }
     }
 
     #[test]
