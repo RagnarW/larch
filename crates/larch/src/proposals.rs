@@ -31,11 +31,18 @@ struct Store {
     dir: PathBuf,
 }
 
-/// An error unless `name` can be the folder of a proposal: letters, digits, `.`, `_` and `-`, not first a `.`.
+/// An error unless `name` can be the folder of a proposal, and only that folder: not empty, not first a `.` (so not
+/// `.` or `..`), no `/`, `\` or control character, and not the name of the lock file of another proposal.
 fn check_name(name: &str) -> Result<(), Error> {
-    let good = name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
-    if name.is_empty() || name.starts_with('.') || !good {
-        return Err(format!("not a proposal name: {name:?} (use letters, digits, '.', '_' and '-')").into());
+    let bad = name.is_empty()
+        || name.starts_with('.')
+        || name.ends_with(".lock")
+        || name.chars().any(|c| c == '/' || c == '\\' || c.is_control());
+    if bad {
+        return Err(format!(
+            "not a proposal name: {name:?} (it names one folder: no '/' or '\\', not first a '.', not last '.lock')"
+        )
+        .into());
     }
     Ok(())
 }

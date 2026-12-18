@@ -338,10 +338,16 @@ test('proposal files from a pull request cannot make a command read or write out
   assert.deepEqual(readdirSync(outside).sort(), ['bashrc'], 'nothing written outside');
 
   // A name that is not a folder name.
-  for (const bad of ['../../outside', '.hidden', 'a/b', '']) {
+  for (const bad of ['../../outside', '.hidden', '..', 'a/b', 'a\\b', 'x.lock', 'tab\there', '']) {
     r = p(bad, 'save', '--file', versionFile('bad', [ADD]), '--note', 'n');
     assert.equal(r.code, 1, `name ${JSON.stringify(bad)}`);
     assert.match(r.err, /not a proposal name/);
+  }
+  // Other names are folder names that people use.
+  for (const good of ['my plan', 'JIRA-12+fix', 'plan:v2', 'ünï']) {
+    r = p(good, 'save', '--file', versionFile('good', [ADD]), '--note', 'n');
+    assert.equal(r.code, 0, `name ${JSON.stringify(good)}: ${r.err}`);
+    rmSync(join(proposals, good), { recursive: true });
   }
   rmSync(join(proposals, 'away'));
   rmSync(join(proposals, 'linked'), { recursive: true });
