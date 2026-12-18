@@ -365,7 +365,8 @@ descriptions. The stack is found from them with no more calls:
 - From pull request N it walks down while the base branch is the head branch of another open pull request, and up
   while another open pull request has the head branch as its base.
 - Pull requests from forks are left out: their branch names belong to another repository. When N itself is from a
-  fork, the index stops with a message.
+  fork, it is a stack of one, and its head comes from `refs/pull/N/head`, which GitHub keeps for each pull request. A
+  proposal does not bind to the head branch of a fork, as that branch belongs to the fork.
 - The walk does not go through a stop branch: the default branch or a protected branch. Examples: an open pull
   request from `main` into a release branch, or one that merges a release branch back into `main`, is not part of the
   stacks on those branches.
@@ -391,7 +392,8 @@ its commit, are fetched from `origin`. Branch names come from GitHub, so each on
 - A black-box test (`crates/larch/tests/github.rs`) builds an origin whose path holds `github.com/o/shop`, a clone that
   lacks the heads of the two top pull requests, and a fake `gh` first on the PATH. The top head is named `--depth=1`,
   and an open pull request goes from `main` into a release branch. It checks the stack, the descriptions, the links,
-  the fetch (the clone stays whole, not shallow), the message for N from a fork, and the message of a failing `gh`.
+  the fetch (the clone stays whole, not shallow), N from a fork (a stack of one, its head fetched from
+  `refs/pull/N/head`), and the message of a failing `gh`.
   The clone is of an empty origin, so at first it has no `origin/HEAD`, and `gh` gives the default branch. Then
   `origin/HEAD` is set and `gh` has no answer for it. A protected branch in the middle of the stack cuts it.
 
