@@ -8,13 +8,13 @@
 
 use crate::clock;
 use crate::git::Git;
+use crate::repo_file;
 use larch_core::changes::diff;
 use larch_core::proposal::{self, Groups, Index, Item, Loaded, Note, VersionFile, pad};
 use larch_core::timeline::Proposals;
 use larch_core::{Analyser, Cache, Error};
 use larch_java::JavaAnalyser;
 use std::collections::{BTreeMap, HashMap};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -31,13 +31,39 @@ struct Store {
     dir: PathBuf,
 }
 
+/// An error unless `name` can be the folder of a proposal: letters, digits, `.`, `_` and `-`, not first a `.`.
+fn check_name(name: &str) -> Result<(), Error> {
+    let good = name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+    if name.is_empty() || name.starts_with('.') || !good {
+        return Err(format!("not a proposal name: {name:?} (use letters, digits, '.', '_' and '-')").into());
+    }
+    Ok(())
+}
+
+/// An error when the proposals folder `dir`, or `.larch` above it, is a symbolic link: a proposal from a pull request
+/// could then read or write outside the repository.
+fn check_dir(dir: &Path) -> Result<(), Error> {
+    repo_file::no_link(dir)?;
+    dir.parent().map_or(Ok(()), repo_file::no_link)
+}
+
 impl Store {
+    /// The proposal `name` of the working tree at `repo`, after the checks of the name and the folders.
+    fn of(repo: &Path, name: &str) -> Result<Store, Error> {
+        check_name(name)?;
+        let dir = dir_of(repo);
+        check_dir(&dir)?;
+        let store = Store { dir: dir.join(name) };
+        repo_file::no_link(&store.dir)?;
+        Ok(store)
+    }
+
     fn index(&self) -> Result<Index, Error> {
         let file = self.dir.join("index.json");
-        if !file.exists() {
+        if !repo_file::exists(&file) {
             return Ok(Index::default());
         }
-        Ok(serde_json::from_str(&std::fs::read_to_string(file)?)?)
+        Ok(serde_json::from_str(&repo_file::read_text(&file)?)?)
     }
 
     /// Writes `index.json` through a file of its own and a rename, so that a reader never sees half of it.
@@ -82,7 +108,7 @@ impl Store {
         if number < 1 || number > index.versions.len() {
             return Err(format!("there is no version v{}", pad(number)).into());
         }
-        let version: VersionFile = parse(&std::fs::read_to_string(self.version_file(number))?)?;
+        let version: VersionFile = parse(&repo_file::read_text(&self.version_file(number))?)?;
         proposal::validate(&version).map_err(|e| format!("v{}: {e}", pad(number)))?;
         Ok(version)
     }
@@ -114,9 +140,7 @@ impl Store {
             text: Some(text.to_string()),
             fqn: fqn.map(String::from),
         };
-        let mut file = std::fs::OpenOptions::new().create(true).append(true).open(self.dir.join("notes.jsonl"))?;
-        writeln!(file, "{}", serde_json::to_string(&note)?)?;
-        Ok(())
+        repo_file::append_line(&self.dir.join("notes.jsonl"), &serde_json::to_string(&note)?)
     }
 
     /// The index, every version and the notes.
@@ -124,8 +148,8 @@ impl Store {
         let index = self.index()?;
         let notes_file = self.dir.join("notes.jsonl");
         let mut notes = Vec::new();
-        if notes_file.exists() {
-            for line in std::fs::read_to_string(notes_file)?.lines().filter(|l| !l.trim().is_empty()) {
+        if repo_file::exists(&notes_file) {
+            for line in repo_file::read_text(&notes_file)?.lines().filter(|l| !l.trim().is_empty()) {
                 notes.push(serde_json::from_str(line)?);
             }
         }
@@ -147,11 +171,16 @@ impl Drop for Lock {
     }
 }
 
-/// Writes a file through a file of its own in the same folder and a rename.
+/// Writes a file through a new file of its own in the same folder and a rename. The rename replaces a link at `path`,
+/// and does not write through it.
 fn write_whole(path: &Path, content: &[u8]) -> Result<(), Error> {
     let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let temp = path.with_file_name(format!(".{name}.tmp-{}", std::process::id()));
-    std::fs::write(&temp, content)?;
+    // A temp file that a command left (it stopped half way) is ours to replace; a link with its name is not followed.
+    if std::fs::symlink_metadata(&temp).is_ok_and(|m| m.is_file()) {
+        std::fs::remove_file(&temp)?;
+    }
+    repo_file::create_new(&temp, content)?;
     std::fs::rename(&temp, path)?;
     Ok(())
 }
@@ -168,8 +197,14 @@ fn parse<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, Error> {
 /// from `git`.
 pub fn load_all(dir: &Path, git: &Git) -> (Vec<Loaded>, Vec<String>) {
     let (mut all, mut warnings) = (Vec::new(), Vec::new());
+    if let Err(e) = check_dir(dir) {
+        warnings.push(format!("The proposals cannot be read: {e}"));
+        return (all, warnings);
+    }
     let Ok(list) = std::fs::read_dir(dir) else { return (all, warnings) };
-    let mut dirs: Vec<PathBuf> = list.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_dir()).collect();
+    // The type of an entry does not follow a link: a link to a folder is not a proposal.
+    let mut dirs: Vec<PathBuf> =
+        list.filter_map(|e| e.ok()).filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).collect();
     dirs.sort();
     for d in dirs {
         match (Store { dir: d.clone() }).load() {
@@ -195,8 +230,11 @@ pub fn read(dir: &Path, git: &Git, top_pr: bool) -> Proposals {
 
 /// One proposal by its folder name, or none when `dir` has no such folder (a name with `/` or `..` is never one).
 pub fn folder(dir: &Path, name: &str) -> Option<PathBuf> {
+    check_dir(dir).ok()?;
     let list = std::fs::read_dir(dir).ok()?;
-    list.filter_map(|e| e.ok()).find(|e| e.file_name() == name && e.path().is_dir()).map(|e| e.path())
+    list.filter_map(|e| e.ok())
+        .find(|e| e.file_name() == name && e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
 }
 
 /// One proposal by its folder name, read. None when there is no such proposal, or it cannot be read (the timeline
@@ -212,7 +250,7 @@ pub fn load(dir: &Path, name: &str, git: &Git) -> Option<Loaded> {
 pub fn files_stamp(dir: &Path) -> String {
     let mut lines = Vec::new();
     let Ok(list) = std::fs::read_dir(dir) else { return String::new() };
-    for d in list.filter_map(|e| e.ok()) {
+    for d in list.filter_map(|e| e.ok()).filter(|e| e.file_type().is_ok_and(|t| t.is_dir())) {
         let Ok(files) = std::fs::read_dir(d.path()) else { continue };
         for f in files.filter_map(|e| e.ok()) {
             if let Some(meta) = f.metadata().ok().filter(|m| m.is_file()) {
@@ -228,8 +266,11 @@ pub fn files_stamp(dir: &Path) -> String {
 /// 16 hex digits over the names and the bytes of the files of one proposal: the ETag of its plan view. A new
 /// version, an agree or a note changes it.
 pub fn stamp(proposal_dir: &Path) -> Result<String, Error> {
-    let mut files: Vec<PathBuf> =
-        std::fs::read_dir(proposal_dir)?.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_file()).collect();
+    let mut files: Vec<PathBuf> = std::fs::read_dir(proposal_dir)?
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .map(|e| e.path())
+        .collect();
     files.sort();
     // FNV-1a, 64 bits.
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -242,7 +283,7 @@ pub fn stamp(proposal_dir: &Path) -> Result<String, Error> {
     for f in files {
         add(f.file_name().map_or_else(Default::default, |n| n.to_string_lossy().into_owned()).as_bytes());
         add(&[0]);
-        add(&std::fs::read(&f)?);
+        add(&repo_file::read(&f)?);
     }
     Ok(format!("{hash:016x}"))
 }
@@ -270,8 +311,8 @@ fn version_number(text: &str) -> Result<usize, Error> {
 /// Runs `larch proposal COMMAND REST...` for the proposal `name` of the working tree at `repo`. Prints the result, or
 /// `proposal COMMAND: PROBLEM` and exit 1.
 pub fn run(repo: &Path, name: &str, command: &str, rest: &[String], args: &Args, cache: &dyn Cache) -> ExitCode {
-    let store = Store { dir: dir_of(repo).join(name) };
     let result = (|| -> Result<(), Error> {
+        let store = Store::of(repo, name)?;
         // The commands that change files wait for each other: two at the same time could lose a version.
         let _lock = if command == "check" { None } else { Some(store.lock()?) };
         match command {
@@ -301,7 +342,7 @@ pub fn run(repo: &Path, name: &str, command: &str, rest: &[String], args: &Args,
                 let number = version_number(v)?;
                 let note = require(&args.note, "note")?;
                 store.version(&store.index()?, number)?;
-                let content = std::fs::read(store.version_file(number))?;
+                let content = repo_file::read(&store.version_file(number))?;
                 println!("saved v{}", pad(store.append(&content, note)?));
                 Ok(())
             }

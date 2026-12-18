@@ -18,6 +18,10 @@ pub fn dir_of(repo: &Path) -> PathBuf {
 
 /// The JSON files in `dir`, in file name order, each read as a flow. No folder gives no files.
 pub fn read(dir: &Path) -> Vec<(String, Result<Flow, String>)> {
+    if let Err(e) = crate::repo_file::no_link(dir).and_then(|()| dir.parent().map_or(Ok(()), crate::repo_file::no_link))
+    {
+        return vec![(DIR.to_string(), Err(e.to_string()))];
+    }
     let Ok(list) = std::fs::read_dir(dir) else { return Vec::new() };
     let mut files: Vec<PathBuf> =
         list.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
@@ -26,7 +30,9 @@ pub fn read(dir: &Path) -> Vec<(String, Result<Flow, String>)> {
         .into_iter()
         .map(|path| {
             let name = path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-            (name, load(&path).map_err(|e| e.to_string()))
+            // A flow from the repository: a link, a FIFO or a very large file is an error of that flow.
+            let flow = crate::repo_file::read_text(&path).and_then(|text| Ok(serde_json::from_str(&text)?));
+            (name, flow.map_err(|e| e.to_string()))
         })
         .collect()
 }

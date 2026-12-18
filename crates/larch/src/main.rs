@@ -8,6 +8,7 @@ mod index;
 mod live;
 mod live_server;
 mod proposals;
+mod repo_file;
 mod serve;
 mod server_file;
 #[cfg(test)]
