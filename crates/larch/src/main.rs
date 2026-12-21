@@ -1,5 +1,6 @@
 mod cache;
 mod clock;
+mod clones;
 mod flows;
 mod git;
 mod github;
@@ -11,6 +12,7 @@ mod proposals;
 mod repo_file;
 mod serve;
 mod server_file;
+mod source;
 #[cfg(test)]
 mod testing;
 mod worktree;
@@ -84,6 +86,11 @@ enum Command {
     /// commits, branch switches and edits, and checks GitHub for new heads. One server runs for each working tree: a
     /// second `serve` opens the page of the first.
     Serve {
+        /// What to show: a path to a working tree, or a link to a pull request or a branch on GitHub
+        /// (https://github.com/OWNER/REPO/pull/N, https://github.com/OWNER/REPO/tree/BRANCH, or OWNER/REPO@BRANCH). A
+        /// link needs no clone of yours: Larch keeps its own clones in ~/.cache/larch/clones. Default: --repo.
+        #[arg(conflicts_with_all = ["repo", "pr", "timeline"])]
+        source: Option<String>,
         /// A timeline file that `larch index` wrote, served as it is: no git, no live updates.
         #[arg(long, conflicts_with_all = ["repo", "pr", "base", "no_local", "proposals"])]
         timeline: Option<PathBuf>,
@@ -207,6 +214,7 @@ fn main() -> ExitCode {
             serve::run(&timeline, port, !no_open).map(|()| ExitCode::SUCCESS)
         }
         Command::Serve {
+            source,
             timeline: None,
             repo,
             pr,
@@ -221,16 +229,18 @@ fn main() -> ExitCode {
             proposals,
         } => {
             let quiet = quiet_ms.map_or(Duration::from_secs(quiet), Duration::from_millis);
-            let options = live::Options { pr, base, local: !no_local, quiet, proposals };
+            let options = live::Options { pr, base, local: !no_local, quiet, proposals, remote: None, reload: None };
             let settings = live_server::Settings {
                 port,
                 open: !no_open,
                 interval: Duration::from_secs(interval),
                 tick: Duration::from_millis(tick_ms),
             };
-            working_tree(repo.unwrap_or_else(|| PathBuf::from(".")))
-                .and_then(|top| live_server::run(&top, options, settings))
-                .map(|()| ExitCode::SUCCESS)
+            let source = match source {
+                Some(input) => source::parse(&input),
+                None => Ok(source::Source::Local { path: repo.unwrap_or_else(|| PathBuf::from(".")) }),
+            };
+            source.and_then(|source| serve_source(source, options, settings)).map(|()| ExitCode::SUCCESS)
         }
         Command::Flow { command: FlowCommand::Check { repo, file, at } } => {
             with_cache(|cache| flows::check(&repo, &file, &at, cache))
@@ -279,6 +289,71 @@ struct FactsOut<'a> {
 #[derive(Serialize)]
 struct FileOut<'a> {
     error: Option<&'a str>,
+}
+
+/// Serves a source: a working tree of the user's, or a clone of the cache for a link.
+fn serve_source(
+    source: source::Source,
+    mut options: live::Options,
+    settings: live_server::Settings,
+) -> Result<(), Error> {
+    use clones::Target;
+    use source::Source;
+    if let Source::Local { path } = source {
+        return live_server::run(&working_tree(home(path)?)?, options, settings);
+    }
+    // From here on, every git call of this process is for the clone: no config of the user, no attributes.
+    git::isolate_process();
+    check_git_version()?;
+    let clones = clones::Clones::from_env()?;
+    let (slug, target) = match source {
+        Source::Local { .. } => unreachable!("served above"),
+        Source::Pr { slug, number } => (slug, Target::Pr(number)),
+        Source::Branch { slug, branch } => (slug, Target::Branch(branch)),
+        Source::Tree { slug, rest } => {
+            let branch = clones.resolve_tree(&slug, &rest)?;
+            (slug, Target::Branch(branch))
+        }
+    };
+    // A server of this source runs: show it, and leave its working tree as it is.
+    let dir = clones.worktree_dir(&slug, &target)?;
+    if dir.join(".git").is_file() && live_server::show_running(&dir, settings.open)? {
+        return Ok(());
+    }
+    println!("Fetching {} from GitHub …", clones.url(&slug));
+    let checkout = clones.open(&slug, &target)?;
+    println!("{} at {}", checkout.dir.display(), &checkout.commit[..checkout.commit.len().min(12)]);
+    options.local = false;
+    // The clone has the branches of GitHub as `origin/…` only.
+    options.base = options.base.map(|b| if b.starts_with("origin/") { b } else { format!("origin/{b}") });
+    options.remote = Some(match &target {
+        Target::Pr(n) => {
+            options.pr = Some(*n);
+            live::RemoteSource::Pr(*n)
+        }
+        Target::Branch(b) => live::RemoteSource::Branch(b.as_str().to_string()),
+    });
+    options.reload = Some(Box::new(move || clones.open(&slug, &target).map(|_| ())));
+    live_server::run(&checkout.dir, options, settings)
+}
+
+/// The clone cache needs git 2.44 or later: `GIT_NO_LAZY_FETCH` (else each blob of a large tree is a fetch of its
+/// own) and `GIT_ATTR_SOURCE`.
+fn check_git_version() -> Result<(), Error> {
+    let output = std::process::Command::new("git").arg("version").output()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut numbers = text.split_whitespace().nth(2).unwrap_or("").split('.').map(|n| n.parse::<u32>().unwrap_or(0));
+    let (major, minor) = (numbers.next().unwrap_or(0), numbers.next().unwrap_or(0));
+    if (major, minor) < (2, 44) {
+        return Err(format!("A link needs git 2.44 or later; this is {}", text.trim()).into());
+    }
+    Ok(())
+}
+
+/// A path with `~/` (or `~` alone) at its start in the home folder.
+fn home(path: PathBuf) -> Result<PathBuf, Error> {
+    let Ok(rest) = path.strip_prefix("~") else { return Ok(path) };
+    Ok(PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?).join(rest))
 }
 
 /// The top folder of the working tree that holds `dir`.

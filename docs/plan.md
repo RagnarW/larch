@@ -29,7 +29,7 @@ Larch shows the changes of a branch or a stack of pull requests as an architectu
    the user. One server for each source, in browser tabs. Draft, not started.
    - 6a. Small fixes: safe git options, links with `https:` only, page titles. Done.
    - 6b. `larch serve <uri>`: a strict parse of the link, and a clone cache of Larch's own, with a sparse working tree
-     for each source.
+     for each source. Done but the cache limits, the idle stop and `larch stop`.
    - 6c. `larch open`, `larch ls` and `larch stop`, and a skill for agents.
    Later: `larch compare A B`. An app with tabs in one process is not planned (see the end of step 6).
 
@@ -836,48 +836,72 @@ The rules of `parse`. The input can come from an agent, and the text of a pull r
 - The pull request number is a `u32` above 0. At most 2,048 bytes of input. A local path has no NUL; `~user/` is
   refused.
 
-**The clone cache.** All git calls of the cache run with `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`,
-`GIT_TERMINAL_PROMPT=0`, `-c core.hooksPath=/dev/null`, `-c submodule.recurse=false`, `-c core.fsmonitor=false`, and
-`--attr-source` with the empty tree (no attributes: no filter, no LFS, no line-end change). So a global `insteadOf`
-(ssh for GitHub, common) does not change the cache, and nothing of the tree runs. The price: a proxy of the user's
-global config is not used; the cache takes `HTTPS_PROXY` from the environment. Git 2.40 or later.
+**The clone cache** (`clones.rs`; done). A process that serves a link isolates every git call (`git::isolate`, after
+`isolate_process`):
 
-- **One bare repository for each GitHub repository**: `~/.cache/larch/repos/{owner}/{repo}.git` (lower case),
-  `git init --bare --template=`. Larch writes its config: `remote.origin.url https://github.com/{slug}.git`, the
-  refspec `+refs/heads/*:refs/remotes/origin/*`, `remote.origin.promisor true`, `remote.origin.partialclonefilter
-  blob:none`, and `credential.https://github.com.helper` = `!gh auth git-credential` (an empty helper first, so no other
-  helper runs). Then `remote set-head origin -a`. Fetches go through this `origin`, so lazy fetches of blobs use the
-  same remote and the same credential. The head of a pull request from a fork is fetched into `refs/larch/pull/{N}`
-  (step 4a fetches it to `FETCH_HEAD` only).
-- **Blobs.** With no blobs, each blob that `cat-file --batch` (`Git::read_blobs`) lacks is one fetch over the network:
-  thousands for a large repository. So before a build, Larch lists the Java blobs that the positions need and are
-  missing, and fetches them in one batch. To measure on a large repository, against `--filter=blob:limit=1m`.
-- **One working tree for each source**: `git worktree add --no-checkout --detach`, then a sparse checkout of `.larch/`
-  only, the one folder that Larch reads from a working tree (flows and proposals; `repo_file` refuses links there).
-  The rest of the tree is read from git objects, as today. Folder: `~/.cache/larch/worktrees/{owner}/{repo}/` and
-  `pr-{N}` or `branch-{short}-{hash}`, where `short` is the branch made safe for a folder name (at most 40 bytes) and
-  `hash` is 12 hex digits of a hash of the whole name. `feat/a` and `feat-a` get two folders.
-- A linked working tree has a git folder of its own, so each source has its own `server.json` (step 4b): a second
-  `larch serve` of the same link finds the running server and shows it.
-- **One lock file for each repository** in the cache (`flock`), for `init`, `fetch`, `worktree add` and eviction. Two
-  `larch open` of the same repository at the same time do not race.
-- Limits: a fetch stops after 10 min; at most 20 repositories and 50 working trees, the last used kept. Eviction skips
-  a working tree whose `server.json` names a server that runs.
+- No `GIT_*` variable of the environment counts but `GIT_EXEC_PATH` and `GIT_TRACE*`. `GIT_DIR`, `GIT_WORK_TREE` and
+  their kin win over `-C`: when Larch runs from a hook of the user's clone, the writes of the cache would go there.
+  `GIT_CONFIG_PARAMETERS` would bring config back.
+- No config of the user or the system (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`): a global `insteadOf`
+  (ssh for GitHub, common), a credential helper, a proxy or a filter driver does not count. The price: a proxy of the
+  user's config is not used; git takes `HTTPS_PROXY` from the environment.
+- No attributes (`GIT_ATTR_SOURCE` = the empty tree): no filter, no LFS, no line-end change, also for a
+  `.gitattributes` in the tree. With no config of the user no filter driver exists anyway; this is a second rule.
+- `protocol.allow=never` with https only, no submodules, no file system monitor, `core.symlinks=false` (a link of the
+  tree is checked out as a plain file), no prompt, no hooks.
+- The calls of the cache that run outside a clone (`ls-remote`, `hash-object`) set `GIT_CEILING_DIRECTORIES` to the
+  folder above the cache, so a home folder that is a repository of dot files brings no config.
+- Git 2.44 or later (`GIT_NO_LAZY_FETCH`); `larch serve <link>` checks it first.
+- `LARCH_TEST_GITHUB` names a folder in place of GitHub (`file://`), only in a debug build: the tests.
 
-**`Live` for a remote source.** A new option, `Options.remote: Option<RemoteSource>`, with the branch or the pull
-request:
+The layout, in `{cache}/clones/` (`LARCH_CACHE`, or `~/.cache/larch`), in lower case:
 
-- No `WorkTree` at all: no snapshots, no `poll`, no `reset`, no local part. Today `build_remote` calls `work.reset` and
-  `work.poll` also with `--no-local` (`live.rs:217`), which would start a monitor daemon of git in each working tree of
-  the cache.
+- **One bare repository for each GitHub repository**: `repos/{owner}/{repo}.git`, `git init --bare --template=` in a
+  folder of its own, renamed when its config is written: `remote.origin.url https://github.com/{owner}/{repo}.git`, the
+  refspec `+refs/heads/*:refs/remotes/origin/*`, `extensions.partialClone origin`, `remote.origin.promisor true`,
+  `remote.origin.partialclonefilter blob:none`, `gc.auto 0`, and, when `gh` is installed,
+  `credential.https://github.com.helper` = `!gh auth git-credential` (an empty helper first, so no other helper runs).
+- **A fetch takes the target and the default branch only**, with no blobs: a pull request into `refs/larch/pull/{N}`
+  (also from a fork), a branch into `refs/remotes/origin/`. Not every branch: with no blobs that is still all commits
+  and trees of each branch. The default branch comes from `ls-remote --symref` once, then `origin/HEAD`. `Live` fetches
+  the other heads of a stack that it lacks (`fetch_missing`, through `origin`). A fetch stops after 10 min. A missing
+  pull request or branch is "GitHub has no pull request #N".
+- **Blobs** (`Git::read_blobs`): in a partial clone, `cat-file --batch-check` with `GIT_NO_LAZY_FETCH` lists the blobs
+  that lack, and one `fetch --stdin` of the promisor remote gets them all. Measured on a fixture of 60 Java files: one
+  fetch for each blob made the build 4.8 s (61 fetches); now 0.57 s (2). `Git::resolve` (and `has_commit`) asks with
+  `GIT_NO_LAZY_FETCH` too: a missing commit is not fetched with all its trees, `fetch_missing` fetches it by name.
+- **One working tree for each source**: `worktrees/{owner}/{repo}/pr-{N}` or `branch-{short}-{hash}` (`short`: the
+  branch made safe for a folder name, at most 40 bytes; `hash`: 12 hex digits of the SHA-1 of the whole name, so
+  `feat/a` and `feat-a` get two folders). `git worktree add --no-checkout --detach`, a sparse checkout of `.larch/`
+  only (flows and proposals: the one folder that Larch reads from a working tree), then `checkout -f --detach`. An
+  edit there is lost at the next fetch. A working tree whose repository went is made again.
+- A linked working tree has a git folder of its own, so each source has its own `server.json` (step 4b). `larch serve
+  <link>` looks for a running server of the source before it fetches, so a second serve shows the first and leaves its
+  working tree as it is.
+- **One lock file for each repository** (`repos/{owner}/{repo}.lock`, `flock`, `O_NOFOLLOW`) while a clone is made,
+  fetched and checked out. The folders of the cache are made with mode 0700, and a symbolic link below the root of the
+  cache is refused.
+- Not done yet: at most 20 repositories and 50 working trees, the last used kept; eviction skips a working tree whose
+  `server.json` names a server that runs.
+- Not done: a `/tree/` link of a private repository (`ls-remote` runs outside the clone, with no credential helper);
+  use `owner/repo@branch` there.
+
+**`Live` for a remote source** (done). `Options.remote` (`RemoteSource::Pr` or `Branch`) and `Options.reload`:
+
+- No `WorkTree`: no snapshots, no `poll`, no `reset`, no local part, no tick. (`build_remote` called `work.reset` and
+  `work.poll` also with `--no-local`, which would start a monitor daemon of git in each working tree of the cache.)
 - The branch comes from the option, not from HEAD (HEAD is detached). So a branch that has a pull request shows its
-  stack, and `remote_changed` checks it (today it returns `false` when there is no branch, `live.rs`).
-- No sync state: the page shows "remote" in its place, not "behind" when the pull request is not the top of the stack.
-- Auto-refresh is off by default for a remote source (`State` sets it on today).
-
-**Reload.** The check of step 4b (for a branch: `git ls-remote`) marks the source stale, and the page shows "Remote
-changed: reload". The `Refresh` command, on the owner thread (so no tick runs between): fetch, `checkout -f --detach`
-the new head (only `.larch/` is checked out), build again.
+  stack.
+- The sync state is `remote` ("… · from GitHub" on the page), not "behind" when the pull request is not the top of
+  its stack.
+- Auto-refresh is off. The check of step 4b marks the data stale; for a branch with no pull request it also compares
+  the head of the branch on GitHub (`ls-remote`) with the one of the build. The banner of step 4b shows, and "Load the
+  new version" runs `Options.reload` (fetch, check out) and builds again, on the owner thread. A failed reload keeps
+  the data and shows the problem.
+- `--base` with a link names a branch of GitHub: `main` means `origin/main`.
+- A race of step 4b, found by the test: a check on GitHub that started before a build compared GitHub with the data
+  before it, and marked the new data stale; nothing cleared that. The state now counts the data published, and a
+  check whose data was replaced while it ran changes nothing. (With auto-refresh on, the race queued one build more.)
 
 **Background servers.** `larch open` starts the server with `setsid`; it writes to
 `~/.local/state/larch/logs/{name}.log`. A server of a remote source stops by itself when no page has had an event
@@ -893,16 +917,22 @@ needs a stop flag that the check thread reads.
   with Cyrillic letters). A table of good inputs with their `Source`, among them `o/.github@main`, `./github.com/o/r`,
   and `/tree/feat/a/src/x` (a Tree, resolved to `feat/a` by a fake `ls-remote`).
 - A fuzz test: `parse` never panics, and an accepted input printed back gives the same `Source`.
-- The cache, with a fixture origin (as `tests/github.rs`; a test switch for the URL): serve a pull request by link with
-  no clone, a pull request from a fork, a branch with a pull request (its stack shows); a second serve of the same
-  link; a push that marks it stale; a reload; two `open` at the same time; eviction that skips a running server;
-  `feat/a` and `feat-a`.
-- A hostile tree: a `.gitattributes` that names a filter of the user's global config for `*.java` (the filter writes a
-  file), a `.lfsconfig`, a `.gitmodules`, a hook in `init.templateDir` of the global config, and a global
-  `url.git@github.com:.insteadOf`: the file never appears, no submodule is touched, and the fetch still uses https.
-- No `fsmonitor--daemon` runs for a working tree of the cache after a build.
-- The number of fetches of one build of a fixture with 50 Java files is 2 or less (no lazy fetch for each blob).
-- A server with no page stops after the idle time (a short time in the test); `larch stop`.
+- The cache (unit tests in `clones.rs`, a fixture origin in a folder `github.com/o/shop.git`): a pull request from a
+  fork is cloned with only `.larch/` checked out, no blob of a Java file, and only `main` and the pull request fetched;
+  a symbolic link of `.larch/` is a plain file; a second open uses the same clone and moves to the new head (an edit
+  there is overwritten); `feat/a` and `feat-a` get two folders; a `/tree/` link names the longest branch; a missing
+  pull request or branch is an error; a symbolic link in the cache is refused and nothing is written behind it; four
+  opens at the same time; the folders are 0700; 31 missing blobs come in one fetch, and none when none lacks (it fails
+  with 31 fetches without the batch).
+- `tests/remote.rs` (the binary, a fake `gh`, the fixture origin, and a global git config of the user with a filter
+  for `*.java` and `.larch/**` and an `insteadOf` that sends `file://` to a host that does not exist): a link to pull
+  request #1 shows the stack [1, 2], the state `remote`, auto-refresh off, and no snapshot; a push to #1 makes the
+  data stale, and it stays until a reload, which brings the new class; a second serve of the link while the data is
+  stale shows the running server and leaves its working tree (it fails without the check); the filter never runs, and
+  plain git with the same config runs it. A branch with no pull request, served with `GIT_DIR` and `GIT_WORK_TREE` of
+  the user's clone set (as from a hook): it shows the branch, goes stale after a push, and the user's clone gets no
+  config and no ref (it fails when the `GIT_*` variables are kept). Hostile links stop before the cache is made.
+- Not done yet: eviction; a server with no page stops after the idle time; `larch stop`.
 
 ### 6c. `larch open` and `larch ls`, for agents
 

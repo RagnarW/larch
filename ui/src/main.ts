@@ -1162,6 +1162,8 @@ const SYNC_TEXT: Record<Sync['state'], (s: Sync) => string> = {
   'diverged': s => `${s.branch ?? 'HEAD'} · ↑${s.ahead} ↓${s.behind} diverged`,
   'unrelated': s => `${s.branch ?? 'HEAD'} · not this stack`,
   'no-pr': s => `${s.branch ?? 'HEAD'} · no PR`,
+  // A clone of the cache (`larch serve <link>`): as on GitHub, reloaded only on request.
+  'remote': s => `${s.branch ?? (s.pr !== undefined ? '#' + s.pr : 'GitHub')} · from GitHub`,
 };
 
 /** The badge that compares the local checkout with GitHub, and the "Keep snapshot" button. */

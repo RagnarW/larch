@@ -22,7 +22,7 @@ export interface Pos {
 /** The local checkout compared with the top PR. */
 export interface Sync {
   branch?: string; head: string; detached: boolean;
-  state: 'same' | 'ahead' | 'behind' | 'diverged' | 'unrelated' | 'no-pr';
+  state: 'same' | 'ahead' | 'behind' | 'diverged' | 'unrelated' | 'no-pr' | 'remote';
   pr?: number; prHead?: string; ahead: number; behind: number; onPr?: number; tail: boolean; note: string;
 }
 export const LOCAL = 0, WORKTREE = -1;

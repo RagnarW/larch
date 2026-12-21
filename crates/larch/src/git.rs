@@ -30,6 +30,9 @@ pub struct Git {
     common_dir: std::sync::OnceLock<PathBuf>,
     /// What the history looked like when the answers were kept: see [`Git::history_stamp`].
     stamp: std::sync::Mutex<String>,
+    /// The promisor remote of a partial clone (the clone cache): blobs can be missing, and are fetched from it in
+    /// batches. None for a full clone. Asked once.
+    partial: std::sync::OnceLock<Option<String>>,
 }
 
 const MAX_ANSWERS: usize = 4096;
@@ -46,8 +49,18 @@ fn no_programs<'a>(args: &[&'a str]) -> Vec<&'a str> {
     }
 }
 
-/// Git in `dir`, with the options that every call of Larch has: see [`Git::command`].
-fn git_in(dir: &Path) -> Command {
+/// Git in `dir`, with the options that every call of Larch has: see [`Git::command`]. In a process that serves a clone
+/// of the cache, also [`isolate`].
+pub fn git_in(dir: &Path) -> Command {
+    let mut command = git_plain(dir);
+    if ISOLATED.load(std::sync::atomic::Ordering::Relaxed) {
+        isolate(&mut command, test_github().is_some());
+    }
+    command
+}
+
+/// [`git_in`] with no [`isolate`]: for a caller that isolates the command itself (`clones`).
+pub fn git_plain(dir: &Path) -> Command {
     STARTED.with(|n| n.set(n.get() + 1));
     let mut command = Command::new("git");
     command.arg("-C").arg(dir).args([
@@ -59,6 +72,66 @@ fn git_in(dir: &Path) -> Command {
         "log.showSignature=false",
     ]);
     command
+}
+
+/// The folder that the tests use in place of GitHub (`LARCH_TEST_GITHUB`, `file:///…/github.com/`). Only in a debug
+/// build: a release build always uses GitHub, over https.
+pub fn test_github() -> Option<String> {
+    if cfg!(debug_assertions) { std::env::var("LARCH_TEST_GITHUB").ok() } else { None }
+}
+
+/// Set when the process serves a clone of the cache: then every git call is [`isolate`]d.
+static ISOLATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// From now on, every git call of this process is [`isolate`]d. For a process that serves one clone of the cache.
+pub fn isolate_process() {
+    ISOLATED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The empty tree of git (SHA-1). As the source of the attributes it gives none.
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/// Git for a clone of the cache, whose content is hostile and whose config Larch writes (see `clones`).
+///
+/// - No `GIT_*` variable of the environment counts but `GIT_EXEC_PATH` and `GIT_TRACE*`: `GIT_DIR` and its kin would
+///   send the call to another repository (the user's, when Larch runs from a hook), `GIT_CONFIG_PARAMETERS` would bring
+///   config back.
+/// - No config of the user or the system: a global `url.*.insteadOf` (ssh for GitHub, common), a credential helper, a
+///   proxy or a filter driver does not count.
+/// - No attributes (the empty tree is their source), so no filter and no line-end change runs, also for a
+///   `.gitattributes` in the tree. A checkout writes a symbolic link of the tree as a plain file.
+/// - Only https, no submodules, no file system monitor, and no prompt. `allow_file`: `file://` too, for the tests.
+pub fn isolate(command: &mut Command, allow_file: bool) {
+    for (key, _) in std::env::vars_os() {
+        if let Some(key) = key.to_str()
+            && key.starts_with("GIT_")
+            && key != "GIT_EXEC_PATH"
+            && !key.starts_with("GIT_TRACE")
+        {
+            command.env_remove(key);
+        }
+    }
+    let mut config = vec![
+        ("protocol.allow", "never"),
+        ("protocol.https.allow", "always"),
+        ("submodule.recurse", "false"),
+        ("core.fsmonitor", "false"),
+        ("core.symlinks", "false"),
+    ];
+    if allow_file {
+        config.push(("protocol.file.allow", "always"));
+    }
+    command
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ASKPASS", "")
+        .env("SSH_ASKPASS", "")
+        .env("GIT_ATTR_SOURCE", EMPTY_TREE)
+        .env("GIT_CONFIG_COUNT", config.len().to_string());
+    for (n, (key, value)) in config.iter().enumerate() {
+        command.env(format!("GIT_CONFIG_KEY_{n}"), key).env(format!("GIT_CONFIG_VALUE_{n}"), value);
+    }
 }
 
 fn is_sha(s: &str) -> bool {
@@ -79,6 +152,7 @@ impl Git {
             max_answers: MAX_ANSWERS,
             common_dir: std::sync::OnceLock::new(),
             stamp: Default::default(),
+            partial: std::sync::OnceLock::new(),
         }
     }
 
@@ -87,17 +161,21 @@ impl Git {
     ///
     /// The config of a repository can name programs that git runs, and Larch reads repositories that someone else can
     /// have set up. So no hook runs (`fetch` and `update-ref` run `reference-transaction`, `add` runs
-    /// `post-index-change`), and `log` checks no signature (that runs `gpg.program`). A `diff` or a `log` through [`Git::run`] also takes
-    /// the options of [`no_programs`]. Other config of the repository (filters, `insteadOf`, ssh) still counts: the repository is the
-    /// user's own clone.
+    /// `post-index-change`), and `log` checks no signature (that runs `gpg.program`). A `diff` or a `log` through
+    /// [`Git::run`] also takes the options of [`no_programs`]. Other config of the repository (filters, `insteadOf`,
+    /// ssh) still counts: the repository is the user's own clone.
     fn command(&self) -> Command {
         git_in(&self.repo)
     }
 
     /// The full SHA of a commit, or `None` when `rev` is not a commit.
     pub fn resolve(&self, rev: &str) -> Result<Option<String>, Error> {
-        let output =
-            self.command().args(["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")]).output()?;
+        // In a partial clone, a missing commit is not fetched here (with all its trees): the caller fetches what lacks.
+        let output = self
+            .command()
+            .args(["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")])
+            .env("GIT_NO_LAZY_FETCH", "1")
+            .output()?;
         Ok(output.status.success().then(|| String::from_utf8_lossy(&output.stdout).trim().to_string()))
     }
 
@@ -121,6 +199,14 @@ impl Git {
         let mut args = vec!["fetch", "-q", "origin", "--"];
         args.extend(refs.iter().map(String::as_str));
         self.run(&args).map(|_| ())
+    }
+
+    /// The commit of the branch on `origin` now, asked over the network (`ls-remote`). `None` when it has no such
+    /// branch.
+    pub fn remote_head(&self, branch: &str) -> Result<Option<String>, Error> {
+        let name = format!("refs/heads/{branch}");
+        let out = self.run(&["ls-remote", "origin", "--", &name])?;
+        Ok(out.lines().find_map(|l| l.split_once('\t').filter(|(_, r)| *r == name).map(|(sha, _)| sha.to_string())))
     }
 
     /// The top folder of the working tree that holds `dir`. `None` when `dir` is not in a working tree.
@@ -463,10 +549,72 @@ impl Git {
     }
 }
 
+impl Git {
+    /// In a partial clone, fetches the blobs of `ids` that are not here, in one batch. Else `cat-file --batch` would
+    /// fetch each missing blob on its own: one round trip for each file of a large tree. Nothing to do in a full clone.
+    fn fetch_missing_blobs(&self, ids: &[&str]) -> Result<(), Error> {
+        let remote = self.partial.get_or_init(|| {
+            let remote = self.run(&["config", "--get", "extensions.partialClone"]).ok()?;
+            Some(remote.trim().to_string()).filter(|r| !r.is_empty())
+        });
+        let Some(remote) = remote else { return Ok(()) };
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let request: Vec<u8> = ids.iter().flat_map(|id| format!("{id}\n").into_bytes()).collect();
+        // `GIT_NO_LAZY_FETCH`: report a missing object, do not fetch it.
+        let checked = self.with_input(&["cat-file", "--batch-check"], request, &[("GIT_NO_LAZY_FETCH", "1")])?;
+        let missing: Vec<u8> = checked
+            .lines()
+            .filter_map(|line| line.strip_suffix(" missing"))
+            .flat_map(|id| format!("{id}\n").into_bytes())
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        // What the lazy fetch of git does, for all of them at once.
+        let args = [
+            "-c",
+            "fetch.negotiationAlgorithm=noop",
+            "fetch",
+            "-q",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--recurse-submodules=no",
+            "--filter=blob:none",
+            "--stdin",
+            "--",
+            remote,
+        ];
+        self.with_input(&args, missing, &[]).map(|_| ())
+    }
+
+    /// Runs git with `input` on its stdin, written by a thread so that neither side waits on a full pipe.
+    fn with_input(&self, args: &[&str], input: Vec<u8>, env: &[(&str, &str)]) -> Result<String, Error> {
+        let mut command = self.command();
+        command.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        for (key, value) in env {
+            command.env(key, value);
+        }
+        let mut child = command.spawn()?;
+        let mut stdin = child.stdin.take().expect("stdin is piped");
+        let writer = std::thread::spawn(move || stdin.write_all(&input));
+        let output = child.wait_with_output()?;
+        writer.join().expect("the writer thread does not panic")?;
+        if !output.status.success() {
+            let message = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("git {} failed: {}", args.join(" "), message.trim()).into());
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+}
+
 impl BlobSource for Git {
     /// Reads the blobs through one `git cat-file --batch` process. A thread writes the IDs while this one reads the
-    /// content, so neither side waits on a full pipe.
+    /// content, so neither side waits on a full pipe. In a partial clone, the missing blobs are fetched first, in one
+    /// batch.
     fn read_blobs(&mut self, ids: &[&str]) -> Result<HashMap<String, Vec<u8>>, Error> {
+        self.fetch_missing_blobs(ids)?;
         let mut child = self
             .command()
             .args(["cat-file", "--batch"])

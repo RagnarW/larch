@@ -41,6 +41,20 @@ pub struct Options {
     /// The proposals in a folder that the user names: a proposal there also binds to the head branch of the top pull
     /// request. None: `.larch/proposals` of the working tree.
     pub proposals: Option<PathBuf>,
+    /// A working tree of the clone cache (`clones`): GitHub only, with HEAD detached at the head of the source. No
+    /// local part, no snapshots, no sync, and no check of the working tree. A change on GitHub only marks the data
+    /// stale.
+    pub remote: Option<RemoteSource>,
+    /// For a clone of the cache: fetches, and checks out the new head, before each build but the first.
+    pub reload: Option<Box<dyn FnMut() -> Result<(), Error> + Send>>,
+}
+
+/// What a working tree of the clone cache shows. A pull request is `Options::pr` as well.
+#[derive(Clone, Debug)]
+pub enum RemoteSource {
+    Pr(u32),
+    /// A branch of the repository on GitHub. HEAD is detached, so the branch comes from here.
+    Branch(String),
 }
 
 /// At most this many graphs of plan bases are kept: building one on a large tree takes seconds.
@@ -57,6 +71,9 @@ pub struct Remote {
     pub prs: Vec<u32>,
     pub head_oids: Vec<String>,
     pub stops: BTreeSet<String>,
+    /// A branch of the clone cache with no pull request: the working tree and the commit of the branch at the last
+    /// build. A push to the branch changes it.
+    pub branch_head: Option<(PathBuf, String)>,
 }
 
 pub struct Live<'a> {
@@ -144,6 +161,19 @@ impl<'a> Live<'a> {
             prs: key.as_ref().map(|k| k.prs.clone()).unwrap_or_default(),
             head_oids: key.map(|k| k.head_oids).unwrap_or_default(),
             stops: self.stops.clone().unwrap_or_default(),
+            branch_head: match (&self.options.remote, &self.stack) {
+                (Some(RemoteSource::Branch(_)), None) => Some((self.git.repo().to_path_buf(), self.head.clone())),
+                _ => None,
+            },
+        }
+    }
+
+    /// The branch of the timeline: the checked-out one, or the branch of a clone of the cache.
+    fn branch_now(&self) -> Option<String> {
+        match &self.options.remote {
+            Some(RemoteSource::Branch(b)) => Some(b.clone()),
+            Some(RemoteSource::Pr(_)) => None,
+            None => self.git.branch(),
         }
     }
 
@@ -158,8 +188,12 @@ impl<'a> Live<'a> {
     /// Builds everything again: the stack, the positions of the pull requests, and the local part. The state changes
     /// only when the build works, so a failure (for example, GitHub cannot be reached) keeps the last timeline.
     pub fn rebuild(&mut self) -> Result<(), Error> {
-        let branch = self.git.branch();
-        let result = self.build_remote(&branch);
+        let branch = self.branch_now();
+        let reloaded = match &mut self.options.reload {
+            Some(reload) if self.data.is_some() => reload(),
+            _ => Ok(()),
+        };
+        let result = reloaded.and_then(|()| self.build_remote(&branch));
         if result.is_err() {
             self.failed = Some((branch, Instant::now()));
         }
@@ -214,8 +248,10 @@ impl<'a> Live<'a> {
         self.branch = branch.clone();
         self.head = head;
         self.retry = true;
-        self.work.reset(&self.head)?;
-        self.work.poll()?;
+        if self.options.remote.is_none() {
+            self.work.reset(&self.head)?;
+            self.work.poll()?;
+        }
         self.update_local()?;
         self.retry = false;
         let data = self.data.as_mut().expect("the local part was set");
@@ -261,7 +297,7 @@ impl<'a> Live<'a> {
     /// True when another branch is checked out and there is no `--pr`: the new branch can belong to another pull
     /// request, so the whole timeline must be built again. After a failed build for the same branch, it waits.
     pub fn needs_rebuild(&self) -> bool {
-        if self.options.pr.is_some() || self.git_busy() {
+        if self.options.pr.is_some() || self.options.remote.is_some() || self.git_busy() {
             return false;
         }
         let now = self.git.branch();
@@ -286,7 +322,7 @@ impl<'a> Live<'a> {
     /// Checks HEAD and the working tree. True when the timeline changed. A change of branch with no `--pr` is left to
     /// [`Live::needs_rebuild`].
     pub fn tick(&mut self) -> Result<bool, Error> {
-        if self.git_busy() {
+        if self.options.remote.is_some() || self.git_busy() {
             return Ok(false);
         }
         let head = self.git.head()?;
@@ -366,7 +402,11 @@ impl<'a> Live<'a> {
     /// checkout now (another branch that is not built yet, or git is busy), there is no snapshot: its parent would be
     /// the wrong commit.
     pub fn keep_snapshot(&mut self) -> Result<bool, Error> {
-        if !self.current() || !self.data().sync.as_ref().is_some_and(|s| s.tail) || !self.work.keep()? {
+        if self.options.remote.is_some()
+            || !self.current()
+            || !self.data().sync.as_ref().is_some_and(|s| s.tail)
+            || !self.work.keep()?
+        {
             return Ok(false);
         }
         self.retry = true;
@@ -444,6 +484,28 @@ impl<'a> Live<'a> {
 
     /// The checkout compared with the top pull request of the stack.
     fn sync(&self) -> Result<Sync, Error> {
+        if let Some(source) = &self.options.remote {
+            let what = match source {
+                RemoteSource::Pr(n) => format!("#{n}"),
+                RemoteSource::Branch(b) => format!("Branch {b}"),
+            };
+            return Ok(Sync {
+                branch: self.branch.clone(),
+                head: self.head.clone(),
+                detached: false,
+                state: "remote".into(),
+                pr: self.stack.as_ref().and_then(|s| s.last()).map(|p| p.number),
+                pr_head: None,
+                ahead: 0,
+                behind: 0,
+                on_pr: None,
+                tail: false,
+                note: format!(
+                    "{what} as on GitHub, in a clone of the cache of Larch. It does not change by itself: when GitHub \
+                     changes, load the new version."
+                ),
+            });
+        }
         let detached = self.branch.is_none();
         let place = match &self.branch {
             None => "HEAD (detached) ".to_string(),
@@ -525,6 +587,11 @@ fn check_local_count(count: usize, branch: &Option<String>, base: &str) -> Resul
 
 /// True when the stack on GitHub is not the one of the last build, or when the branch now has a pull request.
 pub fn remote_changed(remote: &Remote) -> Result<bool, Error> {
+    if let (Some((repo, head)), Some(branch)) = (&remote.branch_head, &remote.branch)
+        && Git::new(repo).remote_head(branch)?.as_deref() != Some(head.as_str())
+    {
+        return Ok(true);
+    }
     let Some(slug) = &remote.slug else { return Ok(false) };
     let Some(start) = remote.start else {
         return match &remote.branch {
@@ -559,8 +626,15 @@ mod tests {
         java(&repo, "Cache", "Store store;");
         git(&repo, &["add", "."]);
         git(&repo, &["commit", "-q", "-m", "Add a cache"]);
-        let options =
-            Options { pr: None, base: Some("main".into()), local: true, quiet: Duration::ZERO, proposals: None };
+        let options = Options {
+            pr: None,
+            base: Some("main".into()),
+            local: true,
+            quiet: Duration::ZERO,
+            proposals: None,
+            remote: None,
+            reload: None,
+        };
         let mut live = Live::new(&repo, &NoCache, options).expect("the live state");
         live.rebuild().expect("the first build");
         (root, repo, live)
@@ -710,8 +784,15 @@ mod tests {
         for i in 0..n {
             commit(&repo, &format!("C{i}"));
         }
-        let options =
-            Options { pr: None, base: Some("main".into()), local: true, quiet: Duration::ZERO, proposals: None };
+        let options = Options {
+            pr: None,
+            base: Some("main".into()),
+            local: true,
+            quiet: Duration::ZERO,
+            proposals: None,
+            remote: None,
+            reload: None,
+        };
         let mut live = Live::new(&repo, &NoCache, options).expect("the live state");
         live.rebuild().expect("the first build");
         (root, repo, live)

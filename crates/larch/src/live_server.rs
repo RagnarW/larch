@@ -68,6 +68,8 @@ struct State {
     problem: Option<String>,
     ticks: u64,
     remote: Remote,
+    /// Counts the data published: a check on GitHub that started before a build does not mark the new data stale.
+    published: u64,
 }
 
 struct Shared {
@@ -136,6 +138,7 @@ impl Shared {
         s.key = key;
         s.sync = sync;
         s.remote = live.remote();
+        s.published += 1;
         Ok(())
     }
 
@@ -160,17 +163,24 @@ impl Shared {
     }
 }
 
+/// True when a server for the working tree at `repo` runs already: then it prints its address, and opens its page
+/// when `open`.
+pub fn show_running(repo: &Path, open: bool) -> Result<bool, Error> {
+    let Some(running) = ServerFile::of(&Git::new(repo))?.running() else { return Ok(false) };
+    println!("larch already serves {} at {}", repo.display(), running.url());
+    if open {
+        open_browser(&running.url());
+    }
+    Ok(true)
+}
+
 /// Serves the live timeline of the working tree at `repo` until the process stops. When a server for it runs
 /// already, opens its page instead.
 pub fn run(repo: &Path, options: Options, settings: Settings) -> Result<(), Error> {
-    let server_file = ServerFile::of(&Git::new(repo))?;
-    if let Some(running) = server_file.running() {
-        println!("larch already serves {} at {}", repo.display(), running.url());
-        if settings.open {
-            open_browser(&running.url());
-        }
+    if show_running(repo, settings.open)? {
         return Ok(());
     }
+    let server_file = ServerFile::of(&Git::new(repo))?;
     let server = tiny_http::Server::http(("127.0.0.1", settings.port))
         .map_err(|e| format!("cannot listen on port {}: {e}", settings.port))?;
     let port = server.server_addr().to_ip().map_or(settings.port, |a| a.port());
@@ -197,7 +207,8 @@ fn serve(
     warn_without_ui();
     let (commands, received) = mpsc::channel();
     let shared = Arc::new(Shared {
-        state: Mutex::new(State { auto_refresh: true, ..State::default() }),
+        // A clone of the cache changes only when the user asks: a change on GitHub marks it stale.
+        state: Mutex::new(State { auto_refresh: options.remote.is_none(), ..State::default() }),
         clients: Mutex::new(Vec::new()),
         streams: AtomicUsize::new(0),
         port,
@@ -359,11 +370,16 @@ fn rebuild(live: &mut Live, shared: &Shared) {
 fn check_github(shared: &Shared, interval: Duration) {
     loop {
         std::thread::sleep(interval);
-        let remote = shared.state().remote.clone();
+        let (remote, published) = {
+            let s = shared.state();
+            (s.remote.clone(), s.published)
+        };
         match live::remote_changed(&remote) {
             Ok(changed) => {
                 let (refresh, stale) = {
                     let mut s = shared.state();
+                    // New data came while GitHub was asked: the answer is about the data before it.
+                    let changed = changed && s.published == published;
                     s.last_check = clock::iso(std::time::SystemTime::now(), true);
                     s.problem = None;
                     let refresh = changed && s.auto_refresh;
