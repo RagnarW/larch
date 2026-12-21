@@ -37,8 +37,14 @@ pub enum Source<'a> {
 fn from_github(git: &Git, start: u32, warnings: &mut Vec<String>) -> Result<Fixture, Error> {
     let url = git.origin_url()?;
     let repo = github::slug(&url).ok_or_else(|| format!("origin is not a GitHub repository: {url}"))?;
-    let open = github::list_open(&repo, true)?;
-    let stops = github::stop_branches(&repo, git.default_branch())?;
+    // Two calls to GitHub at the same time: the list of open pull requests takes seconds on a large repository.
+    let default = git.default_branch();
+    let (stops, open) = std::thread::scope(|scope| {
+        let stops = scope.spawn(|| github::stop_branches(&repo, default));
+        let open = github::list_open(&repo, true);
+        (stops.join().expect("the gh thread does not panic"), open)
+    });
+    let (stops, open) = (stops?, open?);
     let prs = github::stack(&open, start, &repo, &stops, warnings)?;
     fetch_missing(git, &prs)?;
     Ok(Fixture { repo, base_oid: prs[0].base_ref_oid.clone(), history: None, prs })

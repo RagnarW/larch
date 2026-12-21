@@ -95,6 +95,7 @@ pub struct Live<'a> {
     plan_bases: Vec<(String, Rc<Snapshot>)>,
     options: Options,
     work: WorkTree,
+    /// The branches that the stack search does not walk through. Read at the first search, then kept.
     stops: Option<BTreeSet<String>>,
     /// The pull request that the stack of the last build was found from. A check on GitHub finds it from the same one:
     /// from another pull request of the stack, a sibling branch gives another stack.
@@ -183,14 +184,6 @@ impl<'a> Live<'a> {
         }
     }
 
-    /// The branches that the stack search does not walk through. Read at the first search, then kept.
-    fn stop_branches(&mut self, slug: &str) -> Result<BTreeSet<String>, Error> {
-        if self.stops.is_none() {
-            self.stops = Some(github::stop_branches(slug, self.git.default_branch())?);
-        }
-        Ok(self.stops.clone().unwrap_or_default())
-    }
-
     /// Builds everything again: the stack, the positions of the pull requests, and the local part. The state changes
     /// only when the build works, so a failure (for example, GitHub cannot be reached) keeps the last timeline.
     pub fn rebuild(&mut self) -> Result<(), Error> {
@@ -224,8 +217,22 @@ impl<'a> Live<'a> {
         };
         let (stack, segments, bottom, net_base, base_used) = if let Some(start) = start {
             let slug = self.slug.clone().ok_or("origin is not a GitHub repository, or gh does not run")?;
-            let stops = self.stop_branches(&slug)?;
-            let open = github::list_open(&slug, true)?;
+            // Two calls to GitHub, at the same time: the list of open pull requests takes seconds on a large
+            // repository, and the stop branches (asked at the first build only) would wait for it.
+            let (stops, open) = match self.stops.clone() {
+                Some(stops) => (stops, github::list_open(&slug, true)?),
+                None => {
+                    let default = self.git.default_branch();
+                    let (stops, open) = std::thread::scope(|scope| {
+                        let stops = scope.spawn(|| github::stop_branches(&slug, default));
+                        let open = github::list_open(&slug, true);
+                        (stops.join().expect("the gh thread does not panic"), open)
+                    });
+                    let stops = stops?;
+                    self.stops = Some(stops.clone());
+                    (stops, open?)
+                }
+            };
             let prs = github::stack(&open, start, &slug, &stops, &mut warnings)?;
             progress.begin("Fetching the commits of the stack");
             fetch_missing(&self.git, &prs)?;

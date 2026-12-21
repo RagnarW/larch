@@ -12,7 +12,7 @@ pub use paths::{ROOT_MODULE, source_path};
 
 use larch_core::progress::{Progress, count};
 use larch_core::{Analyser, BlobSource, Cache, Error, Snapshot, SourceFile};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -33,6 +33,9 @@ pub struct JavaAnalyser {
 
 /// A parse of fewer files is no step of its own in the progress: a commit, not a tree.
 const REPORTED: usize = 100;
+
+/// Fewer cache entries than this are read in the calling thread: starting threads would cost more.
+const INLINE: usize = 32;
 
 impl Analyser for JavaAnalyser {
     fn analyse(&self, files: &[SourceFile], blobs: &mut dyn BlobSource, cache: &dyn Cache) -> Result<Snapshot, Error> {
@@ -60,24 +63,40 @@ impl JavaAnalyser {
     ) -> Result<HashMap<String, Arc<FileFacts>>, Error> {
         let mut memo = self.memo.lock().expect("the memo lock is not poisoned");
         let mut facts: HashMap<String, Arc<FileFacts>> = HashMap::new();
-        let mut missing: Vec<&str> = Vec::new();
+        // Each blob once (a set: a tree has tens of thousands), first from memory.
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut wanted: Vec<&str> = Vec::new();
         for source in sources {
             let blob = source.blob.as_str();
-            if facts.contains_key(blob) || missing.contains(&blob) {
+            if !seen.insert(blob) {
                 continue;
             }
-            if let Some(known) = memo.get(blob) {
-                facts.insert(blob.to_string(), known.clone());
-                continue;
+            match memo.get(blob) {
+                Some(known) => {
+                    facts.insert(blob.to_string(), known.clone());
+                }
+                None => wanted.push(blob),
             }
-            match cache.get(&cache_key(blob)).and_then(|bytes| serde_json::from_slice::<FileFacts>(&bytes).ok()) {
-                Some(cached) => {
+        }
+        // Then from the cache: a file for each blob, read and decoded, on all cores when there are many (a tree; a commit
+        // has a few, and threads would cost more than they save).
+        let read = |blob: &str| cache.get(&cache_key(blob)).and_then(|b| serde_json::from_slice::<FileFacts>(&b).ok());
+        let cached: Vec<(&str, Option<FileFacts>)> = match wanted.len() < INLINE {
+            true => wanted.iter().map(|blob| (*blob, read(blob))).collect(),
+            false => on_all_cores(&wanted, || (), |(), blob| (*blob, read(blob)))?,
+        };
+        let mut missing: Vec<&str> = Vec::new();
+        for (blob, found) in cached {
+            match found {
+                Some(f) => {
                     self.from_cache.fetch_add(1, Ordering::Relaxed);
-                    facts.insert(blob.to_string(), Arc::new(cached));
+                    facts.insert(blob.to_string(), Arc::new(f));
                 }
                 None => missing.push(blob),
             }
         }
+        // In the order of the IDs: the cache answers in no order, and git reads a pack faster in some order.
+        missing.sort_unstable();
         if !missing.is_empty() {
             self.parsed.fetch_add(missing.len(), Ordering::Relaxed);
             let progress = (missing.len() >= REPORTED).then_some(self.progress.as_ref());
@@ -112,44 +131,77 @@ fn parse<'a>(
         p.begin(format!("Parsing {} Java files", count(missing.len())));
         p.count_to(missing.len());
     }
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(missing.len());
-    let chunk = missing.len().div_ceil(threads);
-    std::thread::scope(|scope| -> Result<Vec<(&'a str, FileFacts)>, Error> {
-        let handles: Vec<_> = missing
-            .chunks(chunk)
-            .map(|ids| {
-                let contents = &contents;
-                std::thread::Builder::new().stack_size(PARSER_STACK).spawn_scoped(scope, move || {
-                    let mut extractor = Extractor::new();
-                    ids.iter()
-                        .map(|id| {
-                            let Some(bytes) = contents.get(*id) else {
-                                let error = Some("the blob could not be read".to_string());
-                                return (*id, FileFacts { error, ..Default::default() });
-                            };
-                            let f = extractor.extract(bytes);
-                            if let Ok(json) = serde_json::to_vec(&f) {
-                                cache.put(&cache_key(id), &json);
-                            }
-                            if let Some(p) = progress {
-                                p.add(1);
-                            }
-                            (*id, f)
-                        })
-                        .collect::<Vec<_>>()
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        // A panic in a parser thread is an error of this analysis, not a panic of the caller (the live server).
-        let mut facts = Vec::new();
-        for h in handles {
-            facts.extend(h.join().map_err(|_| "a parser thread stopped with a panic")?);
+    let facts = on_all_cores(missing, Extractor::new, |extractor, id| {
+        let Some(bytes) = contents.get(*id) else {
+            let error = Some("the blob could not be read".to_string());
+            return (*id, FileFacts { error, ..Default::default() });
+        };
+        let f = extractor.extract(bytes);
+        if let Ok(json) = serde_json::to_vec(&f) {
+            cache.put(&cache_key(id), &json);
         }
-        // What comes after a large parse: the types are resolved, and the commits compared.
         if let Some(p) = progress {
-            p.begin("Resolving the types and comparing the commits");
+            p.add(1);
         }
-        Ok(facts)
+        (*id, f)
+    })?;
+    // What comes after a large parse: the types are resolved, and the commits compared.
+    if let Some(p) = progress {
+        p.begin("Resolving the types and comparing the commits");
+    }
+    Ok(facts)
+}
+
+/// Runs `work` on each item, on all cores, with the stack of a parser thread. Each thread takes the next item from a
+/// shared counter, so a few large items (a generated parser) keep one thread busy while the others take the rest; fixed
+/// chunks would leave the others waiting. `state` makes the state of each thread. The results come in no order. A
+/// panic in a thread, or a thread that cannot start, is an error of this analysis, not a panic of the caller (the live
+/// server): every thread that started is joined first.
+fn on_all_cores<'a, T: Sync, S, R: Send>(
+    items: &'a [T],
+    state: impl Fn() -> S + Sync,
+    work: impl Fn(&mut S, &'a T) -> R + Sync,
+) -> Result<Vec<R>, Error> {
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(items.len());
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| -> Result<Vec<R>, Error> {
+        // A thread that cannot start ends the start of more; the ones that started are joined below all the same.
+        let mut handles = Vec::with_capacity(threads);
+        let mut not_started = None;
+        for _ in 0..threads {
+            let started = std::thread::Builder::new().stack_size(PARSER_STACK).spawn_scoped(scope, || {
+                let mut own = state();
+                let mut out = Vec::new();
+                while let Some(item) = items.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    out.push(work(&mut own, item));
+                }
+                out
+            });
+            match started {
+                Ok(handle) => handles.push(handle),
+                Err(e) => {
+                    not_started = Some(e);
+                    break;
+                }
+            }
+        }
+        // Every thread is joined, also after a panic: the scope panics when a thread that panicked is not joined.
+        let mut all = Vec::with_capacity(items.len());
+        let mut panicked = false;
+        for h in handles {
+            match h.join() {
+                Ok(out) => all.extend(out),
+                Err(_) => panicked = true,
+            }
+        }
+        match (not_started, panicked) {
+            (Some(e), _) => Err(format!("a thread of the analysis could not start: {e}").into()),
+            (None, true) => Err("a thread of the analysis stopped with a panic".into()),
+            (None, false) => Ok(all),
+        }
     })
 }
 
@@ -203,5 +255,64 @@ mod progress_tests {
         );
         // The last step does not count; the parse counted to its total before it.
         assert_eq!((seen.done, seen.total), (0, 0));
+    }
+}
+
+#[cfg(test)]
+mod parallel_tests {
+    use super::*;
+
+    #[test]
+    fn on_all_cores_gives_each_result_once() {
+        assert_eq!(on_all_cores(&[] as &[u32], || (), |(), n| *n).expect("no items"), Vec::<u32>::new());
+        assert_eq!(on_all_cores(&[7], || (), |(), n| *n * 2).expect("one item"), [14]);
+        let items: Vec<u32> = (0..1000).collect();
+        let mut out = on_all_cores(
+            &items,
+            || 0u32,
+            |seen, n| {
+                *seen += 1;
+                *n
+            },
+        )
+        .expect("many items");
+        out.sort_unstable();
+        assert_eq!(out, items, "each item once, none twice");
+    }
+
+    /// A panic in a thread is an error, also when two threads panic: the scope panics when one that panicked is not
+    /// joined.
+    #[test]
+    fn a_panic_in_two_threads_is_an_error_not_a_panic() {
+        let items: Vec<u32> = (0..200).collect();
+        let result = on_all_cores(
+            &items,
+            || (),
+            |(), n| {
+                if *n == 3 || *n == 150 {
+                    panic!("a bad file");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                *n
+            },
+        );
+        assert!(result.is_err());
+    }
+
+    /// Two paths with the same content are one blob: parsed once, counted once.
+    #[test]
+    fn a_blob_under_two_paths_is_parsed_and_counted_once() {
+        struct One;
+        impl BlobSource for One {
+            fn read_blobs(&mut self, ids: &[&str]) -> Result<HashMap<String, Vec<u8>>, Error> {
+                Ok(ids.iter().map(|id| (id.to_string(), b"package p; class A {}".to_vec())).collect())
+            }
+        }
+        let files = ["m/src/main/java/p/A.java", "n/src/main/java/p/A.java"]
+            .map(|path| SourceFile { path: path.to_string(), blob: "a".repeat(40) });
+        let analyser = JavaAnalyser::default();
+        analyser.analyse(&files, &mut One, &larch_core::NoCache).expect("the analysis");
+        assert_eq!(analyser.parsed.load(Ordering::Relaxed), 1);
+        assert_eq!(analyser.from_cache.load(Ordering::Relaxed), 0);
     }
 }

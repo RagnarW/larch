@@ -25,6 +25,8 @@ Larch shows the changes of a branch or a stack of pull requests as an architectu
      The graph that updates in place (resolve of the changed files only) waits: the trace shows that it saves 0.15 s
      of a 1.5 s update.
    - 5c. Delta events to the UI, only if the UI time or a large stack needs them.
+   - 5d. **A faster start**: the parse on all cores with a shared counter, the facts cache read on all cores and
+     written by one thread, two calls to GitHub at the same time. Done; measured roughly, on a busy machine.
 6. **Open by link**: see a pull request or a branch from its link, with no clone of your own; an agent opens it for
    the user. One server for each source, in browser tabs. Draft, not started.
    - 6a. Small fixes: safe git options, links with `https:` only, page titles. Done.
@@ -748,6 +750,46 @@ local commit, on every update; renames, parents and the push of the position 120
   (`add -A` 1.1 s, `status` 0.9 s, with the daemon not yet running). Ways to a faster start, not planned: one
   `git log` for all positions instead of three calls each (about 1 to 1.5 s), and a stored graph keyed by the tree
   (about 2.5 s on a restart, with the risk of a stale graph after a change to the resolver).
+
+## Step 5d: a faster start
+
+Measured on 2026-12-21 with pull request #42839 of neo4j (18 positions, 21,181 Java files), from the steps of the page
+(step 6d), `sample`, and `larch facts`. The machine was busy (load average 33 to 44 on 10 cores, other programs and
+the scans of the new files of the tests), and each case ran once or twice, before and after all the changes together:
+the times are rough, and no gain below is of one change alone. To do: three runs of each case on a quiet machine,
+before and after each change.
+
+- Before: a warm start (the clone and the facts cached) 17 to 19 s with 6 s of CPU: `gh pr list` of all open pull
+  requests 3 to 5.5 s, the facts cache read in one thread 1.3 s, the resolve 1.4 s, git for each position about 3 s.
+  A cold start (blobs never fetched) 52 s: the fetch of 144 MB of blobs 17 s, the parse 16 s.
+- The parse in fixed chunks, one for each thread: a few large files (a generated parser) kept one thread busy while
+  the others waited. Now each thread takes the next file from a shared counter (`on_all_cores` in `larch-java`).
+  `larch facts` with no cache (so with no writes of the cache): 7.1 s, now 4.7 s, with 27 s of CPU. A panic in any of
+  the threads is an error, not a panic of the caller (each thread is joined; the scope panics when one that panicked
+  is not, and the old code left the others after the first). Fewer than 32 cache entries are read in the calling
+  thread, and the blobs to parse go to git in the order of their IDs.
+- The parse threads wrote the facts cache, a file of its own and a rename for each blob: the file system let the
+  writes run nearly one at a time, and the threads waited for it more than they parsed (in a sample of the parse: 3,059
+  of about 5,000 samples of the threads in `open` and `rename`). Now one thread writes the cache (`DirCache`), and a
+  `put` returns at once; dropping the cache waits for the writer, so a command writes every entry before it ends. A
+  short command on a cold cache now waits at its end for the writer instead of during the parse (`larch facts` of the
+  tree: the parse ends after about 4 s, the writer after 8 to 17 s on the busy machine); the live server builds on
+  while it writes. `larch changes` uses one cache and one analyser for its two snapshots: the second finds the facts of
+  the first in the memory of the analyser, as the writer may not have written them yet (with one cache and two
+  analysers, a review measured about 10 s of CPU for a second parse). The live server ends with `exit` and loses the
+  entries that wait; a write that it stops leaves a `.tmp-` file, which the next writer removes when it is older than an
+  hour. Only in the layout of the cache (`java-3/ab/.tmp-12-3`): `LARCH_CACHE` can name a home folder, and a review
+  found that a looser rule deleted an old `.tmp-draft.txt` of the user there. The parse step of a cold start in the server, with both changes: 16 to 21 s,
+  then 10 s. A sample of 3 s showed all ten parse threads at work, not waiting for each other; the process had less CPU
+  than ten threads would use, so they waited for the cores of the busy machine.
+- The facts cache is read on all cores too, and the blobs that are already known are found in a set: a list was
+  searched for each of 21,000 blobs. `larch facts` with a warm cache: 2.0 s, now 0.75 s.
+- The list of open pull requests and the stop branches are asked of GitHub at the same time. The list without the
+  descriptions is no faster to get (2.6 s for 103 KB against 3.2 s for 830 KB: the time is GitHub's), and each
+  description asked for alone costs 0.8 s; so the descriptions stay in the list.
+- Not done: the fetch of the blobs and the parse after each other; a cold start of a link waits for the whole fetch
+  before the parse begins. The resolve and the compare of the positions (10 s on the busy machine) are the next
+  measure.
 
 ## Step 6: open by link (draft)
 

@@ -672,10 +672,11 @@ fn with_cache<T>(f: impl FnOnce(&dyn Cache) -> Result<T, Error>) -> Result<T, Er
     }
 }
 
-/// The snapshot of one commit.
-fn snapshot(git: &mut git::Git, commit: &str) -> Result<Snapshot, Error> {
+/// The snapshot of one commit. One analyser for two snapshots keeps the facts of the first in memory for the second:
+/// the cache writes them later.
+fn snapshot(git: &mut git::Git, commit: &str, cache: &dyn Cache, analyser: &JavaAnalyser) -> Result<Snapshot, Error> {
     let files = git.files(commit)?;
-    with_cache(|cache| JavaAnalyser::default().analyse(&files, git, cache))
+    analyser.analyse(&files, git, cache)
 }
 
 fn facts(repo: &std::path::Path, at: &str) -> Result<ExitCode, Error> {
@@ -684,7 +685,7 @@ fn facts(repo: &std::path::Path, at: &str) -> Result<ExitCode, Error> {
         eprintln!("larch facts: {at} is not a commit in {}", repo.display());
         return Ok(ExitCode::FAILURE);
     };
-    let snapshot = snapshot(&mut git, &commit)?;
+    let snapshot = with_cache(|cache| snapshot(&mut git, &commit, cache, &JavaAnalyser::default()))?;
     let edges = snapshot
         .edges
         .iter()
@@ -727,8 +728,12 @@ fn changes(repo: &std::path::Path, from: &str, to: &str) -> Result<ExitCode, Err
         eprintln!("larch changes: {bad} is not a commit in {}", repo.display());
         return Ok(ExitCode::FAILURE);
     };
-    let a = snapshot(&mut git, &from_commit)?;
-    let b = snapshot(&mut git, &to_commit)?;
+    // One cache and one analyser for both: the second snapshot finds the facts of the first in the memory of the
+    // analyser, also before the writer of the cache has written them.
+    let analyser = JavaAnalyser::default();
+    let (a, b) = with_cache(|cache| {
+        Ok((snapshot(&mut git, &from_commit, cache, &analyser)?, snapshot(&mut git, &to_commit, cache, &analyser)?))
+    })?;
     let changes = larch_core::changes::diff(&a, &b, &git.renames(&from_commit, &to_commit)?);
     let out = ChangesOut {
         from: &from_commit,
