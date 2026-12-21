@@ -127,6 +127,10 @@ enum Command {
         /// Wait this many milliseconds before the first build (for tests of the page that waits for it).
         #[arg(long, hide = true)]
         start_delay_ms: Option<u64>,
+        /// Another process (`larch open`) opened the page: a first build that fails waits for it, as with no
+        /// --no-open.
+        #[arg(long, hide = true)]
+        page_opened: bool,
         /// How often HEAD and the working tree are checked, in milliseconds (for tests).
         #[arg(long, hide = true, default_value_t = 500, value_parser = clap::value_parser!(u64).range(1..))]
         tick_ms: u64,
@@ -253,6 +257,7 @@ fn main() -> ExitCode {
             tick_ms,
             idle_ms,
             start_delay_ms,
+            page_opened,
             no_local,
             no_open,
             proposals,
@@ -276,6 +281,7 @@ fn main() -> ExitCode {
                 idle: idle_ms.map(Duration::from_millis),
                 source: None,
                 start_delay: start_delay_ms.map(Duration::from_millis),
+                page_opened,
             };
             let source = match source {
                 Some(input) => source::parse(&input),
@@ -468,48 +474,157 @@ fn open(input: &str, browser: bool, idle: Duration) -> Result<(), Error> {
     let running = || {
         dir.join(".git").exists().then(|| server_file::ServerFile::of(&git::Git::new(&dir)).ok()?.running()).flatten()
     };
-    if let Some(running) = running() {
-        return show(&running.url(), browser, &argument);
+    // One limit for the whole wait: a first clone of a large repository, then its first build.
+    let deadline = std::time::Instant::now() + START_LIMIT;
+    let mut page = Page { browser, shown: None };
+    let mut child: Option<(std::process::Child, PathBuf)> = None;
+    let mut starts = 0;
+    loop {
+        if let Some(running) = running() {
+            let ours = child.as_mut().filter(|(c, _)| c.id() == running.pid).map(|(c, log)| (c, log.as_path()));
+            if wait_built(&running, &mut page, &argument, ours, deadline)? {
+                return Ok(());
+            }
+        }
+        // No server, or one of another process that failed or ended: this `open` starts one, once more at most.
+        if let Some((process, log)) = &mut child {
+            if let Some(status) = process.try_wait()? {
+                // It can have shown a server that another `open` started at the same time, and exited.
+                if running().is_some() {
+                    continue;
+                }
+                if status.success() && starts < 2 {
+                    child = None;
+                    continue;
+                }
+                return Err(ended(status, log).into());
+            }
+        } else if running().is_none() {
+            if starts == 2 {
+                return Err(
+                    format!("the larch server of {} ended twice before its first build", escaped(&argument)).into()
+                );
+            }
+            starts += 1;
+            child = Some(start(&argument, idle, browser)?);
+        }
+        if std::time::Instant::now() > deadline {
+            return Err(format!("the server has not started after {} s", START_LIMIT.as_secs()).into());
+        }
+        std::thread::sleep(Duration::from_millis(200));
     }
-    let (log, output) = server_file::log_file(&argument)?;
-    println!("Starting a larch server for {} (output in {}) …", escaped(&argument), log.display());
+}
+
+/// Starts `larch serve` of a source in a session of its own, with its output in a new log file: the process, and the
+/// log file.
+fn start(argument: &str, idle: Duration, browser: bool) -> Result<(std::process::Child, PathBuf), Error> {
+    let (log, output) = server_file::log_file(argument)?;
+    println!("Starting a larch server for {} (output in {}) …", escaped(argument), log.display());
     let mut command = std::process::Command::new(std::env::current_exe()?);
-    command
-        .args(["serve", &argument, "--no-open", "--idle-ms", &idle.as_millis().to_string()])
-        .stdin(std::process::Stdio::null())
-        .stdout(output.try_clone()?)
-        .stderr(output);
+    command.args(["serve", argument, "--no-open", "--idle-ms", &idle.as_millis().to_string()]);
+    if browser {
+        command.arg("--page-opened");
+    }
+    command.stdin(std::process::Stdio::null()).stdout(output.try_clone()?).stderr(output);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        // SAFETY: setsid is safe to call in the child after fork: it only makes a new session.
+        // SAFETY: setsid, getrlimit and fcntl are safe to call in the child after fork: they allocate nothing.
         unsafe {
             command.pre_exec(|| {
                 libc::setsid();
+                // The server runs on for 30 minutes, and git starts a daemon of its own for a working tree: no file
+                // that this process inherited may go with them. Without this, an output pipe that leaked into `open`
+                // (another thread of its parent started a process at the same time) stays open in that daemon, and
+                // a parent that reads the pipe to its end never ends. 0, 1 and 2 are set already.
+                let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+                let top = match libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) {
+                    0 => limit.rlim_cur.min(65_536) as libc::c_int,
+                    _ => 1_024,
+                };
+                for fd in 3..top {
+                    libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+                }
                 Ok(())
             });
         }
     }
-    let mut child = command.spawn()?;
-    let started = std::time::Instant::now();
+    Ok((command.spawn()?, log))
+}
+
+/// What a server process that `open` started says when it ends: the last lines of its log, which end with the error.
+fn ended(status: std::process::ExitStatus, log: &Path) -> String {
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    let what = match (text.contains("Serving http"), status.code()) {
+        (true, Some(1)) => "the first build failed",
+        (true, _) => "the server ended before its first build was done",
+        (false, _) => "the server did not start",
+    };
+    let last: Vec<&str> = text.lines().rev().take(5).collect();
+    format!("{what} ({status}):\n{}", last.into_iter().rev().collect::<Vec<_>>().join("\n"))
+}
+
+/// The page of `open`: shown in the browser, once for each server, when `browser`.
+struct Page {
+    browser: bool,
+    shown: Option<String>,
+}
+
+/// Waits for the first build of a server that answers: prints each step when it starts, and opens the page at once
+/// when `browser` (it shows the steps too). Then it shows the server (true), or returns the error of the build, so
+/// that a caller never gets the address of a server that has ended. False: a server of another process failed (an
+/// earlier try: it waits until it has gone) or ended, so the caller can start another. `ours`: the process of the
+/// server and its log, when this `open` started it.
+fn wait_built(
+    running: &server_file::Entry,
+    page: &mut Page,
+    source: &str,
+    mut ours: Option<(&mut std::process::Child, &Path)>,
+    deadline: std::time::Instant,
+) -> Result<bool, Error> {
+    let url = running.url();
+    let mut printed = 0;
     loop {
-        if let Some(running) = running() {
-            return show(&running.url(), browser, &argument);
-        }
-        if let Some(status) = child.try_wait()? {
-            // It can have shown a server that another `open` started at the same time, and exited.
-            if let Some(running) = running() {
-                return show(&running.url(), browser, &argument);
+        let status = server_file::get(running.port, "/api/status")
+            .ok()
+            .and_then(|(_, body)| serde_json::from_str::<serde_json::Value>(&body).ok());
+        if let Some(status) = &status {
+            if let Some(failed) = status["failed"].as_str() {
+                if ours.is_some() {
+                    return Err(format!("the first build failed: {}", escaped(failed)).into());
+                }
+                while running.answers() && std::time::Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+                return Ok(false);
             }
-            let text = std::fs::read_to_string(&log).unwrap_or_default();
-            let last: Vec<&str> = text.lines().rev().take(5).collect();
-            let last: Vec<&str> = last.into_iter().rev().collect();
-            return Err(format!("the server did not start ({status}):\n{}", last.join("\n")).into());
+            // Not the page of an earlier failure.
+            if page.browser && page.shown.as_ref() != Some(&url) {
+                serve::open_browser(&url);
+                page.shown = Some(url.clone());
+            }
+            let Some(building) = status.get("building") else {
+                show(&url, false, source)?;
+                return Ok(true);
+            };
+            let steps = building["steps"].as_array().map_or(&[][..], Vec::as_slice);
+            for step in steps.iter().skip(printed) {
+                println!("  {}", escaped(step.as_str().unwrap_or_default()));
+            }
+            printed = printed.max(steps.len());
         }
-        if started.elapsed() > START_LIMIT {
-            return Err(
-                format!("the server has not started after {} s; see {}", START_LIMIT.as_secs(), log.display()).into()
-            );
+        match &mut ours {
+            Some((child, log)) => {
+                if let Some(code) = child.try_wait()? {
+                    return Err(ended(code, log).into());
+                }
+            }
+            // A server of another process: its file goes when it ends.
+            None if status.is_none() && !running.answers() => return Ok(false),
+            None => {}
+        }
+        if std::time::Instant::now() > deadline {
+            return Err(format!("the first build has not ended after {} s; see {url}", START_LIMIT.as_secs()).into());
         }
         std::thread::sleep(Duration::from_millis(200));
     }

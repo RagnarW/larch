@@ -51,6 +51,8 @@ pub struct Settings {
     pub source: Option<String>,
     /// A wait before the first build, for the tests of the page that waits for it.
     pub start_delay: Option<Duration>,
+    /// Another process (`larch open`) opened the page: a first build that fails waits for it, as when `open`.
+    pub page_opened: bool,
 }
 
 /// The work that a request asks of the thread that owns the live state.
@@ -263,7 +265,7 @@ fn serve(
     // The first build runs while the server answers: the page shows its steps, and loads the data when it is done.
     let owner = Arc::clone(&shared);
     let (tick, interval, idle, delay, open) =
-        (settings.tick, settings.interval, settings.idle, settings.start_delay, settings.open);
+        (settings.tick, settings.interval, settings.idle, settings.start_delay, settings.open || settings.page_opened);
     std::thread::spawn(move || {
         if let Some(delay) = delay {
             owner.progress.begin("Waiting (a test)");

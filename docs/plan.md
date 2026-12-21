@@ -1138,7 +1138,17 @@ GitHub. The server answered no request before it was done, so the browser showed
     counts are hidden from it; the card is `aria-busy` until the end, and the error is an alert.
   - A new wait (after a restart of the server) starts with a new card. A look that started before the data came does
     nothing (a counter of the waits), so the data loads once. The key script of the tests runs after the first data.
-- `larch open` returns when the server answers, so the browser shows the steps.
+- `larch open` opens the page when the server answers, so the browser shows the steps. It then waits for the first
+  build (it asks `/api/status` five times a second) and prints each step when it starts. When the build is done, it
+  prints the stop command and the address. When it fails, or the server ends, it prints the error (or the last lines of
+  the log) and exits 1, so an agent never gets the address of a server that has ended. A server that `open` started
+  for a page gets `--page-opened` (hidden): its first build that fails waits for the page, as a server that opened the
+  browser itself does. A server of another process whose build failed (an `open` a moment before) is no answer: `open`
+  waits until it has gone and starts a new one (twice at most). One limit of 20 minutes counts for the whole wait.
+  `open` gives the inherited files of its process to no server (close-on-exec from 3 up): on macOS, an output pipe of
+  the caller that leaked into `open` would stay open in the daemon of git, and the caller would never see its end.
+  Tests: `open` of a folder with no base branch exits 1 with the error, and leaves no server; with a browser, the page
+  opens, and a second `open` at once builds again (one page for each server).
 - The test helpers wait for the first build (`serve` in the Rust tests, `startServer` in the contract tests;
   `duringBuild` does not). `--start-delay-ms` (hidden) waits before the first build, for the tests.
 - Tests: `Progress` (a new step starts its count again, `restart`, the commas of a count); the steps of a build of

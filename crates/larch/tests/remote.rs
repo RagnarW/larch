@@ -329,8 +329,8 @@ fn larch_open_starts_a_server_in_the_background_once_and_larch_ls_lists_it() {
     let printed = String::from_utf8_lossy(&output.stdout);
     assert!(printed.contains(&format!("Stop it with: larch stop '{link}'\n")), "{printed}");
     let port: u16 = url.trim_end_matches('/').rsplit(':').next().and_then(|p| p.parse().ok()).expect("a port");
-    // `open` returns when the server answers, while its first build may still run: the page shows the progress.
-    until("the first build", || json(port, "/api/status").get("building").is_none().then_some(()));
+    // `open` returns when the first build is done (it prints the steps it sees on the way).
+    assert!(json(port, "/api/status").get("building").is_none(), "the first build is done");
     assert_eq!(prs(&json(port, "/api/timeline")), [1, 2]);
     assert_eq!(listed(&github), [format!("{url}  {link}")]);
 
@@ -391,6 +391,47 @@ fn larch_open_starts_a_server_in_the_background_once_and_larch_ls_lists_it() {
     let by_localhost = github.run(&["stop", localhost.trim_end_matches('/')]);
     assert!(String::from_utf8_lossy(&by_localhost.stdout).contains("Stopped the larch server"), "{by_localhost:?}");
     assert_eq!(listed(&github), Vec::<String>::new(), "a stopped server leaves the list");
+}
+
+#[test]
+fn larch_open_of_a_source_whose_first_build_fails_prints_the_error_and_exits_1() {
+    let github = GitHub::new();
+    // A folder with no remote: the server listens, then its first build finds no base branch.
+    let lone = github.root.path().join("lone");
+    std::fs::create_dir(&lone).expect("a folder");
+    git(&lone, &["init", "-q", "-b", "spike"]);
+    java(&lone, "Store", "");
+    git(&lone, &["add", "."]);
+    git(&lone, &["commit", "-q", "-m", "Store"]);
+    let output = github.run(&["open", lone.to_str().expect("UTF-8"), "--no-open", "--idle-ms", "60000"]);
+    let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.status.code(), Some(1), "{stdout}\n{stderr}");
+    assert!(stderr.contains("the first build failed"), "{stderr}");
+    assert!(stderr.contains("base"), "the error of the build: {stderr}");
+    assert!(!stdout.lines().last().unwrap_or("").starts_with("http"), "no address as the last line: {stdout}");
+    until("the server ends", || listed(&github).is_empty().then_some(()));
+
+    // With a browser (a fake one that writes down the page): the page opens during the build, and the server that
+    // failed waits for it. An `open` at once after it does not take that old failure: it builds again.
+    for name in ["open", "xdg-open"] {
+        let path = github.bin.join(name);
+        write(
+            &github.bin,
+            name,
+            &format!("#!/bin/sh\necho \"$1\" >> {}\n", github.root.path().join("pages").display()),
+        );
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("a script");
+    }
+    let open = || github.run(&["open", lone.to_str().expect("UTF-8"), "--idle-ms", "60000"]);
+    let (first, second) = (open(), open());
+    for output in [&first, &second] {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(output.status.code(), Some(1), "{stdout}");
+        assert!(stdout.contains("Starting a larch server"), "each `open` builds: {stdout}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("the first build failed"), "{output:?}");
+    }
+    let pages = std::fs::read_to_string(github.root.path().join("pages")).expect("the pages that opened");
+    assert_eq!(pages.lines().count(), 2, "one page for each server: {pages}");
 }
 
 #[test]

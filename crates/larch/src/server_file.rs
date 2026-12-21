@@ -28,6 +28,11 @@ impl Entry {
     pub fn url(&self) -> String {
         format!("http://127.0.0.1:{}/", self.port)
     }
+
+    /// Its process lives and its port answers.
+    pub fn answers(&self) -> bool {
+        alive(self.pid) && answers(self.port)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -50,7 +55,7 @@ impl ServerFile {
     /// The running server, if there is one. A file left by a server that stopped counts as none.
     pub fn running(&self) -> Option<Entry> {
         let entry: Entry = serde_json::from_slice(&std::fs::read(&self.file).ok()?).ok()?;
-        (alive(entry.pid) && answers(entry.port)).then_some(entry)
+        entry.answers().then_some(entry)
     }
 
     /// Records this process as the server on `port`.
