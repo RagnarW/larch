@@ -29,7 +29,7 @@ Larch shows the changes of a branch or a stack of pull requests as an architectu
      written by one thread, two calls to GitHub at the same time, the snapshots of the positions made ahead on all
      cores. Done; measured roughly, on a busy machine. The rest is not worth its code (see the step).
 6. **Open by link**: see a pull request or a branch from its link, with no clone of your own; an agent opens it for
-   the user. One server for each source, in browser tabs. Draft, not started.
+   the user. One server for each source, in browser tabs. Done.
    - 6a. Small fixes: safe git options, links with `https:` only, page titles. Done.
    - 6b. `larch serve <uri>`: a strict parse of the link, and a clone cache of Larch's own, with a sparse working tree
      for each source; the cache limits, the idle stop and `larch stop`. Done.
@@ -672,7 +672,7 @@ install (README, "Install"). The binary finds nothing else on disk.
   hold always: never edit the proposal files by hand, and run `proposal agree` only when the user says so. Change the
   guide, not the skill.
 - The README has the optional `Stop` hook that runs `larch snapshot` at the end of each turn.
-- Test (`test/contract/plugin.test.mjs`, in the contract tests): the binary runs `proposal guide` through a symlink on
+- Test (`tests/contract/plugin.test.mjs`, in the contract tests): the binary runs `proposal guide` through a symlink on
   the PATH (found first by the shell) from a folder that is no repository; the marketplace and the manifest are well
   formed and agree on the name, and the plugin version is the version in `Cargo.toml`; the guide names the tool and the
   proposal folder; the skill has a front matter with a name and a "Use when" description, names the same folder as the
@@ -708,7 +708,7 @@ running after `serve` ends (git stops it when the repository goes away).
   a path of one character), the limit of 200 paths is exact, a path with U+FFFD is never staged by path, a path that
   git does not take falls back to the whole tree (and is logged), and a failed staging leaves the change to be staged
   again. Eleven changes to the code fail them.
-- Contract test (`test/contract/api.test.mjs`): after the server has started, `git fsmonitor--daemon status` succeeds
+- Contract test (`tests/contract/api.test.mjs`): after the server has started, `git fsmonitor--daemon status` succeeds
   for the working tree, `core.fsmonitor` and `core.untrackedCache` are not set in its config, and the private index of the tool holds the monitor token (`FSMN`) and the untracked cache (`UNTR`). It skips when git cannot run its
   monitor here.
 - Git 2.37 or later (the built-in monitor). Where git cannot run it, the test skips; whether `serve` is only slower
@@ -846,7 +846,7 @@ before and after each change.
   before the parse begins. What is left of a warm start is mostly GitHub and the resolve of each position; a resolve
   in place (only the types that changed) is a much larger step.
 
-## Step 6: open by link (draft)
+## Step 6: open by link
 
 The need: see a pull request or a branch by its link, with no clone of your own; let an agent open it for the user. One
 `larch serve` for each source, each in a browser tab of its own, gives this. The browser already has tabs, a URL bar

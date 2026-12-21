@@ -10,7 +10,7 @@ description: Show a pull request, a branch or a working tree as a Larch architec
    `larch open 'a'\''b'`). SOURCE is one of:
    - a link to a pull request: `https://github.com/OWNER/REPO/pull/N`
    - a link to a branch: `https://github.com/OWNER/REPO/tree/BRANCH`, or `OWNER/REPO@BRANCH`
-   - a path to a working tree: it starts with `/`, `~/`, `./` or `../`
+   - a path to a working tree: it starts with `/`, `~/`, `./` or `../`, or is `.`, `..` or `~`
 2. It shows the page of the server that runs for the source, or starts one in the background, waits for its first
    build, and prints its address as the last line. Give the address to the user. A link needs no clone: Larch makes
    its own. When it exits with an error, give the user the error, not an address. A pull request must be open.
