@@ -1,4 +1,4 @@
-// Text measuring for node sizes, and HTML escaping.
+// Text measuring for node sizes.
 
 const ctx = document.createElement('canvas').getContext('2d')!;
 export const FONT = 'Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif';
@@ -29,6 +29,3 @@ export function abbrev(prefix: string, size: number, max: number): string {
   return fitText(parts.map((x, j) => j < parts.length - 1 ? x[0] : x).join('.'), size, 400, max);
 }
 
-export function esc(s: string): string {
-  return s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]!));
-}

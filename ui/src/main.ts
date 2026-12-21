@@ -9,7 +9,7 @@ import { layout, withLabels } from './layout';
 import { createMap, edgeCountText, nameOf } from './render';
 import type { Picked } from './render';
 import { describeClass, describeShort, summaryText } from './describe';
-import { esc } from './text';
+import { esc, httpsUrl, linkify, pageTitle } from './html';
 import { currentPath, drawFlow, markTexts, stepViews, touchedFlows } from './flow';
 import type { StepView } from './flow';
 import { merge, shareContext, union } from './split';
@@ -482,7 +482,7 @@ function notesHtml(d: Data): string {
     + `<div class="subject">${esc(pos.subject)}</div>`
     + (pos.body ? `<div class="text">${linkify(pos.body)}</div>` : '<div class="empty">No commit message body.</div>') + '</section>';
   if (pr.kind !== 'pr') return head + syncSection();
-  return head + `<section><h4><a href="${esc(pr.url)}" target="_blank" rel="noopener">PR #${pr.number}</a></h4>`
+  return head + `<section><h4>${link(pr.url, `PR #${pr.number}`)}</h4>`
     + `<div class="subject">${esc(pr.title)}</div>`
     + (pr.description.trim() ? `<div class="text">${linkify(stripComments(pr.description))}</div>` : '<div class="empty">No PR description.</div>')
     + '</section>';
@@ -507,8 +507,10 @@ function syncSection(): string {
 function stripComments(s: string): string {
   return s.replace(/<!--[\s\S]*?-->/g, '').replace(/\n{3,}/g, '\n\n').trim();
 }
-function linkify(s: string): string {
-  return esc(s).replace(/https?:\/\/[^\s<)]+/g, url => `<a href="${url}" target="_blank" rel="noopener">${url}</a>`);
+/** `html` as a link to `url` when it is an https URL, else `html` alone. */
+function link(url: string | undefined, html: string): string {
+  const safe = httpsUrl(url);
+  return safe ? `<a href="${esc(safe)}" target="_blank" rel="noopener">${html}</a>` : html;
 }
 
 // ---------------------------------------------------------------- side panel
@@ -524,7 +526,7 @@ function renderSummary() {
   const s = v.spec;
   const plural = (n: number, w: string, ws = w + 's') => `<b>${n}</b> ${n === 1 ? w : ws}`;
   $('summary').innerHTML = `<h2>Selection</h2>`
-    + `<div class="label">${s.url ? `<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.label)}</a>` : esc(s.label)}</div>`
+    + `<div class="label">${link(s.url, esc(s.label))}</div>`
     + `<div class="stats">${plural(touched.length, 'changed class', 'changed classes')} in ${plural(tpk.size, 'package')}
       and ${plural(tmod.size, 'module')} · ${plural(rel, 'related type')} · ${ctx} context${hiddenPkgs ? ` (${hiddenPkgs} context-only package${hiddenPkgs === 1 ? '' : 's'} hidden)` : ''}</div>`
     + (v.untested ? `<div class="stats">${plural(v.untested, 'changed production class', 'changed production classes')} that these tests do not use directly (hidden)</div>` : '')
@@ -1118,6 +1120,7 @@ async function load(keep: boolean) {
   $('stack-title').textContent = remote.length === 0 ? `${next.key.repo} · branch ${branch}`
     : remote.length === 1 ? `${next.key.repo} · PR #${remote[0].number}`
     : `${next.key.repo} · stack of ${remote.length} PRs: #${remote[0].number} … #${remote[remote.length - 1].number}`;
+  document.title = pageTitle($('stack-title').textContent ?? '');
   renderSync(next.sync);
   buildTrack();
   if (first || !keep) applyHash();

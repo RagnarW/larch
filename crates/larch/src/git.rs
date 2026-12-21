@@ -34,6 +34,33 @@ pub struct Git {
 
 const MAX_ANSWERS: usize = 4096;
 
+/// The arguments of a git command, with `--no-ext-diff` and `--no-textconv` after a `diff` or a `log`: they stop the
+/// external diff and the textconv drivers of the config. The output that Larch asks for (names, a status) runs neither
+/// today; the options keep it so when a call changes.
+fn no_programs<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    match args.split_first() {
+        Some((&command, rest)) if command == "diff" || command == "log" => {
+            [command, "--no-ext-diff", "--no-textconv"].into_iter().chain(rest.iter().copied()).collect()
+        }
+        _ => args.to_vec(),
+    }
+}
+
+/// Git in `dir`, with the options that every call of Larch has: see [`Git::command`].
+fn git_in(dir: &Path) -> Command {
+    STARTED.with(|n| n.set(n.get() + 1));
+    let mut command = Command::new("git");
+    command.arg("-C").arg(dir).args([
+        "-c",
+        "core.quotePath=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "log.showSignature=false",
+    ]);
+    command
+}
+
 fn is_sha(s: &str) -> bool {
     matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -57,11 +84,14 @@ impl Git {
 
     /// Git in the repository. Paths come out as they are: git quotes a path outside ASCII by default, and such a path
     /// would not match the path of the same file in other output.
+    ///
+    /// The config of a repository can name programs that git runs, and Larch reads repositories that someone else can
+    /// have set up. So no hook runs (`fetch` and `update-ref` run `reference-transaction`, `add` runs
+    /// `post-index-change`), and `log` checks no signature (that runs `gpg.program`). A `diff` or a `log` through [`Git::run`] also takes
+    /// the options of [`no_programs`]. Other config of the repository (filters, `insteadOf`, ssh) still counts: the repository is the
+    /// user's own clone.
     fn command(&self) -> Command {
-        STARTED.with(|n| n.set(n.get() + 1));
-        let mut command = Command::new("git");
-        command.arg("-C").arg(&self.repo).args(["-c", "core.quotePath=false"]);
-        command
+        git_in(&self.repo)
     }
 
     /// The full SHA of a commit, or `None` when `rev` is not a commit.
@@ -95,7 +125,7 @@ impl Git {
 
     /// The top folder of the working tree that holds `dir`. `None` when `dir` is not in a working tree.
     pub fn top_level(dir: &Path) -> Option<PathBuf> {
-        let output = Command::new("git").arg("-C").arg(dir).args(["rev-parse", "--show-toplevel"]).output().ok()?;
+        let output = git_in(dir).args(["rev-parse", "--show-toplevel"]).output().ok()?;
         let top = String::from_utf8_lossy(&output.stdout).trim().to_string();
         (output.status.success() && !top.is_empty()).then(|| PathBuf::from(top))
     }
@@ -196,7 +226,12 @@ impl Git {
 
     /// True when the Java files of two trees are the same.
     pub fn same_java(&self, a: &str, b: &str) -> bool {
-        a == b || self.command().args(["diff", "--quiet", a, b, "--", "*.java"]).status().is_ok_and(|s| s.success())
+        a == b
+            || self
+                .command()
+                .args(no_programs(&["diff", "--quiet", a, b, "--", "*.java"]))
+                .status()
+                .is_ok_and(|s| s.success())
     }
 
     /// The changed Java files between two commits, one on each line: the status letter, then the path.
@@ -300,7 +335,7 @@ impl Git {
 
     /// Runs git and gives its output, or an error with its message.
     fn run(&self, args: &[&str]) -> Result<String, Error> {
-        let output = self.command().args(args).output()?;
+        let output = self.command().args(no_programs(args)).output()?;
         if !output.status.success() {
             let message = String::from_utf8_lossy(&output.stderr);
             return Err(format!("git {} failed: {}", args.join(" "), message.trim()).into());
@@ -603,5 +638,115 @@ mod tests {
         let short = &second[..12];
         assert_eq!(processes(|| g.parents(short).expect("parents")).1, 1);
         assert_eq!(processes(|| g.parents(short).expect("parents")).1, 1, "an abbreviated SHA is asked each time");
+    }
+
+    /// A script that adds its role to the file `ran`, so a test sees which programs git started.
+    #[cfg(unix)]
+    fn spy(dir: &Path, role: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let path = dir.join(role);
+        let ran = dir.join("ran");
+        std::fs::write(&path, format!("#!/bin/sh\necho {role} >> '{}'\ncat > /dev/null\nexit 0\n", ran.display()))
+            .expect("the script is written");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("the script runs");
+        path
+    }
+
+    /// The config of a repository can name programs that git runs: hooks, an external diff, a textconv driver, and the
+    /// program that checks signatures. Larch reads a repository that someone else can have set up, so none of its git
+    /// calls may start one. Each program runs with plain git, so the test shows that the setup is real. The calls of
+    /// Larch run no external diff and no textconv also without their options (names and a status only), so this test
+    /// does not see those options: `a_diff_and_a_log_take_the_options_that_stop_programs` does.
+    #[cfg(unix)]
+    #[test]
+    fn the_config_of_the_repository_starts_no_program() {
+        let (root, repo) = repo();
+        let first = git(&repo, &["rev-parse", "HEAD"]);
+        std::fs::write(repo.join(".gitattributes"), "*.java diff=spy\n").expect("the attributes are written");
+        java(&repo, "A", "int a;");
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "A changes"]);
+        // A signed commit: a `gpgsig` header is enough for `log` to check it.
+        let commit = git(&repo, &["cat-file", "commit", "HEAD"]);
+        let (head, message) = commit.split_once("\n\n").expect("a commit has a message");
+        let signed = format!(
+            "{head}\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n iQ==\n -----END PGP SIGNATURE-----\n\n{message}\n"
+        );
+        let signed_file = root.path().join("signed");
+        std::fs::write(&signed_file, signed).expect("the commit is written");
+        let second = git(&repo, &["hash-object", "-t", "commit", "-w", signed_file.to_str().expect("UTF-8")]);
+        git(&repo, &["update-ref", "refs/heads/main", &second]);
+        let origin = root.path().join("origin.git");
+        git(root.path(), &["clone", "-q", "--bare", repo.to_str().expect("UTF-8"), origin.to_str().expect("UTF-8")]);
+        git(&repo, &["remote", "add", "origin", origin.to_str().expect("UTF-8")]);
+
+        let spies = root.path().join("spies");
+        let hooks = spies.join("hooks");
+        std::fs::create_dir_all(&hooks).expect("the hooks folder");
+        for hook in ["reference-transaction", "post-index-change"] {
+            spy(&hooks, hook);
+        }
+        let config = [
+            ("core.hooksPath", hooks.clone()),
+            ("diff.external", spy(&spies, "external")),
+            ("diff.spy.textconv", spy(&spies, "textconv")),
+            ("gpg.program", spy(&spies, "gpg")),
+        ];
+        for (key, program) in &config {
+            git(&repo, &["config", key, program.to_str().expect("UTF-8")]);
+        }
+        git(&repo, &["config", "log.showSignature", "true"]);
+        let ran = || {
+            std::fs::read_to_string(hooks.join("ran")).unwrap_or_default()
+                + &std::fs::read_to_string(spies.join("ran")).unwrap_or_default()
+        };
+
+        let g = Git::new(&repo);
+        let (tree1, tree2) = (g.tree(&first).expect("tree"), g.tree(&second).expect("tree"));
+        g.message(&second).expect("message");
+        g.commit_time(&second).expect("time");
+        g.first_parent_messages(&first, &second).expect("messages");
+        g.log_files(&["m"], &[&format!("{first}..{second}")]).expect("log");
+        g.changed_java(&first, &second).expect("changed");
+        g.renames(&first, &second).expect("renames");
+        g.changed_files(&first, &second, ".larch").expect("changed files");
+        assert!(!g.same_java(&tree1, &tree2));
+        g.fetch(&["refs/heads/main".to_string()]).expect("fetch");
+        Git::top_level(&repo).expect("the working tree");
+        // A new file, so that `add -A` changes the index (and git starts `post-index-change`) with no monitor too.
+        std::fs::write(repo.join("new.txt"), "new\n").expect("the file is written");
+        g.work_tree_tree().expect("the tree of the working tree");
+        assert_eq!(ran(), "", "Larch started a program of the repository");
+
+        git(&repo, &["log", "-1"]);
+        git(&repo, &["diff", &first, &second]);
+        git(&repo, &["diff", "--no-ext-diff", &first, &second]);
+        git(&repo, &["fetch", "-q", "origin", "refs/heads/main:refs/remotes/origin/main"]);
+        let index = root.path().join("index");
+        std::fs::copy(repo.join(".git/index"), &index).expect("the index is copied");
+        let added = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["add", "-A"])
+            .env("GIT_INDEX_FILE", &index)
+            .status()
+            .expect("git runs");
+        assert!(added.success());
+        let mut roles: Vec<String> = ran().lines().map(String::from).collect();
+        roles.sort();
+        roles.dedup();
+        assert_eq!(
+            roles,
+            ["external", "gpg", "post-index-change", "reference-transaction", "textconv"],
+            "plain git starts each program"
+        );
+    }
+
+    #[test]
+    fn a_diff_and_a_log_take_the_options_that_stop_programs() {
+        assert_eq!(no_programs(&["diff", "--quiet", "a"]), ["diff", "--no-ext-diff", "--no-textconv", "--quiet", "a"]);
+        assert_eq!(no_programs(&["log", "-1"]), ["log", "--no-ext-diff", "--no-textconv", "-1"]);
+        assert_eq!(no_programs(&["rev-list", "diff"]), ["rev-list", "diff"]);
+        assert_eq!(no_programs(&[]), Vec::<&str>::new());
     }
 }

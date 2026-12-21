@@ -1,7 +1,8 @@
 // The Flow tab: one saved flow as a plain grid. One row per lane, one column per step in flow order, decisions as
 // diamonds, hand-offs as arrows with their kind and what they carry. No ELK, so the layout is stable and calm.
 import type { Data, FlowAnchor, FlowEntry, FlowPath, FlowStep, StepCommit } from './model';
-import { esc, textW } from './text';
+import { esc } from './html';
+import { textW } from './text';
 
 /** A step on the chosen path, with the marks of the selection and of its history. */
 export interface StepView {

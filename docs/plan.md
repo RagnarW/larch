@@ -27,7 +27,7 @@ Larch shows the changes of a branch or a stack of pull requests as an architectu
    - 5c. Delta events to the UI, only if the UI time or a large stack needs them.
 6. **Open by link**: see a pull request or a branch from its link, with no clone of your own; an agent opens it for
    the user. One server for each source, in browser tabs. Draft, not started.
-   - 6a. Small fixes: safe git options, links with `https:` only, page titles.
+   - 6a. Small fixes: safe git options, links with `https:` only, page titles. Done.
    - 6b. `larch serve <uri>`: a strict parse of the link, and a clone cache of Larch's own, with a sparse working tree
      for each source.
    - 6c. `larch open`, `larch ls` and `larch stop`, and a skill for agents.
@@ -771,17 +771,30 @@ larch stop <uri>
 - **A clone in the cache** is Larch's own. Larch writes its whole config and reads nothing of the user's global git
   config for it. Its content (the tree, `.gitattributes`, `.lfsconfig`) is hostile.
 
-### 6a. Small fixes (now, independent of 6b and 6c)
+### 6a. Small fixes (done)
 
-- Every git call sets `-c core.hooksPath=/dev/null` and `-c log.showSignature=false` (`log` runs `gpg.program`
-  otherwise), and `--no-ext-diff` and `--no-textconv` where the command takes them. The calls of step 5a keep
-  `-c core.fsmonitor=true` (the built-in monitor; a `-c` value wins over the config of the repository).
-- The page puts a URL in `href` only when it starts with `https://`. `esc()` does not stop `javascript:`: `main.ts`
-  puts `pr.url` and `s.url` in `href`, and the links in text accept `http://` (`main.ts:511`).
-- The page title names the source: `#123 owner/repo` or the branch, so browser tabs can be told apart.
-- Tests: a repository with `core.hooksPath`, `diff.external`, `diff.*.textconv`, and `log.showSignature` with
-  `gpg.program`, each set to a script that writes a file: the file never appears. Playwright: a `javascript:` URL and an
-  `http://` URL in a pull request are no links.
+- Every git call (`git_in`, also for `Git::top_level`) sets `-c core.hooksPath=/dev/null` and
+  `-c log.showSignature=false`, and each `diff` and `log` takes `--no-ext-diff` and `--no-textconv` (`no_programs`, in
+  `Git::run` and `Git::same_java`). Before, a repository ran its own programs: `fetch` its
+  `reference-transaction` hook, the `add` of a snapshot its `post-index-change` hook, and each `log` of a signed commit
+  its `gpg.program`. The external diff and textconv did not run for the output that Larch asks for; the options keep
+  it so. The calls of step 5a keep `-c core.fsmonitor=true` (the built-in monitor; a `-c` value wins over the config of
+  the repository).
+- The page puts a URL in `href` only when it is `https://` (`ui/src/html.ts`): `esc()` does not stop `javascript:`, and
+  `pr.url` and the URL of a selection went into `href` with `esc()` only. The links in the text of a pull request are
+  `https://` only (`http://` was a link too).
+- The page title names the source (the title of the stack: `owner/repo · PR #123`, or the branch), so browser tabs
+  can be told apart.
+- Tests: `the_config_of_the_repository_starts_no_program` (`git.rs`): a repository with hooks, `diff.external`,
+  `diff.*.textconv` (with a `.gitattributes` for `*.java`), and `log.showSignature` with `gpg.program` on a signed
+  commit, each a script that writes a file. Each `Git` call that reads history, `fetch`, `top_level`, and the tree of
+  the working tree (with a new file, so `add -A` changes the index) start none; plain git starts each (also `add -A`
+  with a copy of the index), so the setup is real. Without `core.hooksPath` the test fails with 3 calls of
+  `reference-transaction` and 2 of `post-index-change`; without `log.showSignature` with 4 calls of `gpg`. The calls of
+  Larch run no external diff and no textconv also without the options, so
+  `a_diff_and_a_log_take_the_options_that_stop_programs` checks that the options are there. `ui/test/html.test.ts`: `javascript:`, `http:`, `data:` and other URLs are no links, a quote cannot
+  end an `href`, `<https://x.com>` links `https://x.com` (the URLs are found before the text is escaped; before, the
+  link took `&gt;` with it), and the page title. A review in a subagent found the gaps of the first test.
 
 ### 6b. `larch serve <uri>`
 
