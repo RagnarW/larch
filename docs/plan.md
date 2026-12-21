@@ -25,6 +25,13 @@ Larch shows the changes of a branch or a stack of pull requests as an architectu
      The graph that updates in place (resolve of the changed files only) waits: the trace shows that it saves 0.15 s
      of a 1.5 s update.
    - 5c. Delta events to the UI, only if the UI time or a large stack needs them.
+6. **Open by link**: see a pull request or a branch from its link, with no clone of your own; an agent opens it for
+   the user. One server for each source, in browser tabs. Draft, not started.
+   - 6a. Small fixes: safe git options, links with `https:` only, page titles.
+   - 6b. `larch serve <uri>`: a strict parse of the link, and a clone cache of Larch's own, with a sparse working tree
+     for each source.
+   - 6c. `larch open`, `larch ls` and `larch stop`, and a skill for agents.
+   Later: `larch compare A B`. An app with tabs in one process is not planned (see the end of step 6).
 
 Each step ends when its tests pass. The tests come before the code.
 
@@ -741,3 +748,180 @@ local commit, on every update; renames, parents and the push of the position 120
   `git log` for all positions instead of three calls each (about 1 to 1.5 s), and a stored graph keyed by the tree
   (about 2.5 s on a restart, with the risk of a stale graph after a change to the resolver).
 
+## Step 6: open by link (draft)
+
+The need: see a pull request or a branch by its link, with no clone of your own; let an agent open it for the user. One
+`larch serve` for each source, each in a browser tab of its own, gives this. The browser already has tabs, a URL bar
+and windows side by side.
+
+```text
+larch serve <uri> [the options of step 4b]
+larch open <uri> [--no-open]
+larch ls
+larch stop <uri>
+```
+
+**Trust.** Two kinds of clones, with two rules:
+
+- **A local folder** is the user's own clone, trusted as today. Its config (filters, `insteadOf`, a proxy, ssh) runs as
+  it does in `git status` and `git fetch` of the user, and fetches go through `origin` with the user's setup. An agent
+  that opens a local folder can already run git there. Larch does not try to make the config of a strange local clone
+  safe: a fetch by URL in such a clone is still redirected (`url.*.insteadOf` and `http.proxy` of the repository
+  win), so it is not a fix.
+- **A clone in the cache** is Larch's own. Larch writes its whole config and reads nothing of the user's global git
+  config for it. Its content (the tree, `.gitattributes`, `.lfsconfig`) is hostile.
+
+### 6a. Small fixes (now, independent of 6b and 6c)
+
+- Every git call sets `-c core.hooksPath=/dev/null` and `-c log.showSignature=false` (`log` runs `gpg.program`
+  otherwise), and `--no-ext-diff` and `--no-textconv` where the command takes them. The calls of step 5a keep
+  `-c core.fsmonitor=true` (the built-in monitor; a `-c` value wins over the config of the repository).
+- The page puts a URL in `href` only when it starts with `https://`. `esc()` does not stop `javascript:`: `main.ts`
+  puts `pr.url` and `s.url` in `href`, and the links in text accept `http://` (`main.ts:511`).
+- The page title names the source: `#123 owner/repo` or the branch, so browser tabs can be told apart.
+- Tests: a repository with `core.hooksPath`, `diff.external`, `diff.*.textconv`, and `log.showSignature` with
+  `gpg.program`, each set to a script that writes a file: the file never appears. Playwright: a `javascript:` URL and an
+  `http://` URL in a pull request are no links.
+
+### 6b. `larch serve <uri>`
+
+The argument is a path or a link. `parse` turns it into a `Source`, or into an error, with no network and no file
+system. No other code reads the string: all code after `parse` takes a `Source`.
+
+```rust
+enum Source {
+    Local { path: PathBuf },
+    Pr { slug: Slug, number: u32 },
+    Branch { slug: Slug, branch: RefName },
+    Tree { slug: Slug, rest: String },   // a /tree/ link, resolved later
+}
+```
+
+- **Local**: an argument that starts with `/`, `~/`, `./` or `../`, or is `.` or `..`. All other forms are links, so a
+  folder that is named like a link (`github.com/o/r`) needs `./`. Then, as `--repo` today: made canonical, and
+  `rev-parse --show-toplevel` gives the working tree (a subfolder serves its whole tree). `larch serve` with no
+  argument stays as it is.
+- **Pr**: `https://github.com/{owner}/{repo}/pull/{N}`, also with a trailing `/files`, `/commits` or `/`, and also as
+  `github.com/...`. Only an open pull request, as in step 4a; a closed or merged one stops with a message that says
+  so. (A merged pull request is a later step: a stack of one from `refs/pull/N/head`.)
+- **Branch**: `{owner}/{repo}@{branch}`.
+- **Tree**: `https://github.com/{owner}/{repo}/tree/{rest}`. The branch can hold `/`, and the rest can go on with a path
+  in the branch (`/tree/feat/a/src/x`). After `parse`, a separate step makes it a Branch: the longest prefix of `rest`
+  that `git ls-remote --heads` names, checked as a `RefName`.
+
+The rules of `parse`. The input can come from an agent, and the text of a pull request can tell the agent what to open
+(prompt injection):
+
+- The host is `github.com` or `www.github.com`, in ASCII, any case. Refused: another host, a user part
+  (`https://x@github.com/...`), a port, a host that only looks like GitHub (`github.com.evil.com`, Unicode look-alikes),
+  and `http://`. A query and a fragment are dropped.
+- The path is percent-decoded once, then checked. A `%` after the decode is refused.
+- `Slug`: owner and repo of `[A-Za-z0-9._-]`, 1 to 100 characters, not `.` or `..`, not starting with `-` (`.github`
+  is a real repository). It compares without case, as GitHub does. `github::slug` stays as it is.
+- `RefName`: the rules of `git check-ref-format --branch`, done in Rust, and not starting with `-`. It goes to git after
+  `--` only.
+- The pull request number is a `u32` above 0. At most 2,048 bytes of input. A local path has no NUL; `~user/` is
+  refused.
+
+**The clone cache.** All git calls of the cache run with `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`,
+`GIT_TERMINAL_PROMPT=0`, `-c core.hooksPath=/dev/null`, `-c submodule.recurse=false`, `-c core.fsmonitor=false`, and
+`--attr-source` with the empty tree (no attributes: no filter, no LFS, no line-end change). So a global `insteadOf`
+(ssh for GitHub, common) does not change the cache, and nothing of the tree runs. The price: a proxy of the user's
+global config is not used; the cache takes `HTTPS_PROXY` from the environment. Git 2.40 or later.
+
+- **One bare repository for each GitHub repository**: `~/.cache/larch/repos/{owner}/{repo}.git` (lower case),
+  `git init --bare --template=`. Larch writes its config: `remote.origin.url https://github.com/{slug}.git`, the
+  refspec `+refs/heads/*:refs/remotes/origin/*`, `remote.origin.promisor true`, `remote.origin.partialclonefilter
+  blob:none`, and `credential.https://github.com.helper` = `!gh auth git-credential` (an empty helper first, so no other
+  helper runs). Then `remote set-head origin -a`. Fetches go through this `origin`, so lazy fetches of blobs use the
+  same remote and the same credential. The head of a pull request from a fork is fetched into `refs/larch/pull/{N}`
+  (step 4a fetches it to `FETCH_HEAD` only).
+- **Blobs.** With no blobs, each blob that `cat-file --batch` (`Git::read_blobs`) lacks is one fetch over the network:
+  thousands for a large repository. So before a build, Larch lists the Java blobs that the positions need and are
+  missing, and fetches them in one batch. To measure on a large repository, against `--filter=blob:limit=1m`.
+- **One working tree for each source**: `git worktree add --no-checkout --detach`, then a sparse checkout of `.larch/`
+  only, the one folder that Larch reads from a working tree (flows and proposals; `repo_file` refuses links there).
+  The rest of the tree is read from git objects, as today. Folder: `~/.cache/larch/worktrees/{owner}/{repo}/` and
+  `pr-{N}` or `branch-{short}-{hash}`, where `short` is the branch made safe for a folder name (at most 40 bytes) and
+  `hash` is 12 hex digits of a hash of the whole name. `feat/a` and `feat-a` get two folders.
+- A linked working tree has a git folder of its own, so each source has its own `server.json` (step 4b): a second
+  `larch serve` of the same link finds the running server and shows it.
+- **One lock file for each repository** in the cache (`flock`), for `init`, `fetch`, `worktree add` and eviction. Two
+  `larch open` of the same repository at the same time do not race.
+- Limits: a fetch stops after 10 min; at most 20 repositories and 50 working trees, the last used kept. Eviction skips
+  a working tree whose `server.json` names a server that runs.
+
+**`Live` for a remote source.** A new option, `Options.remote: Option<RemoteSource>`, with the branch or the pull
+request:
+
+- No `WorkTree` at all: no snapshots, no `poll`, no `reset`, no local part. Today `build_remote` calls `work.reset` and
+  `work.poll` also with `--no-local` (`live.rs:217`), which would start a monitor daemon of git in each working tree of
+  the cache.
+- The branch comes from the option, not from HEAD (HEAD is detached). So a branch that has a pull request shows its
+  stack, and `remote_changed` checks it (today it returns `false` when there is no branch, `live.rs`).
+- No sync state: the page shows "remote" in its place, not "behind" when the pull request is not the top of the stack.
+- Auto-refresh is off by default for a remote source (`State` sets it on today).
+
+**Reload.** The check of step 4b (for a branch: `git ls-remote`) marks the source stale, and the page shows "Remote
+changed: reload". The `Refresh` command, on the owner thread (so no tick runs between): fetch, `checkout -f --detach`
+the new head (only `.larch/` is checked out), build again.
+
+**Background servers.** `larch open` starts the server with `setsid`; it writes to
+`~/.local/state/larch/logs/{name}.log`. A server of a remote source stops by itself when no page has had an event
+stream open for 30 minutes. `larch stop <uri>` stops one at once. Today `check_github` loops for ever: the session
+needs a stop flag that the check thread reads.
+
+**Tests:**
+
+- `parse`: a table of hostile inputs, each with its error (`https://github.com.evil.com/o/r/pull/1`,
+  `https://github.com@evil.com/o/r/pull/1`, `https://x@github.com/o/r/pull/1`, `https://github.com:8443/...`,
+  `http://github.com/...`, `.../pull/0`, `.../pull/99999999999`, `.../pull/1%252f..`, `.../tree/--upload-pack=x`,
+  `o/r@a..b`, `o/r@a.lock`, `o/r@-x`, `ext::sh -c x`, `file:///etc`, `~root/x`, a path with NUL, 2,049 bytes, a host
+  with Cyrillic letters). A table of good inputs with their `Source`, among them `o/.github@main`, `./github.com/o/r`,
+  and `/tree/feat/a/src/x` (a Tree, resolved to `feat/a` by a fake `ls-remote`).
+- A fuzz test: `parse` never panics, and an accepted input printed back gives the same `Source`.
+- The cache, with a fixture origin (as `tests/github.rs`; a test switch for the URL): serve a pull request by link with
+  no clone, a pull request from a fork, a branch with a pull request (its stack shows); a second serve of the same
+  link; a push that marks it stale; a reload; two `open` at the same time; eviction that skips a running server;
+  `feat/a` and `feat-a`.
+- A hostile tree: a `.gitattributes` that names a filter of the user's global config for `*.java` (the filter writes a
+  file), a `.lfsconfig`, a `.gitmodules`, a hook in `init.templateDir` of the global config, and a global
+  `url.git@github.com:.insteadOf`: the file never appears, no submodule is touched, and the fetch still uses https.
+- No `fsmonitor--daemon` runs for a working tree of the cache after a build.
+- The number of fetches of one build of a fixture with 50 Java files is 2 or less (no lazy fetch for each blob).
+- A server with no page stops after the idle time (a short time in the test); `larch stop`.
+
+### 6c. `larch open` and `larch ls`, for agents
+
+- `larch open <uri>`: the server of the source if one runs, else a new `larch serve <uri>` in the background. It
+  prints the URL and opens it in the browser (`--no-open`: only print). An agent runs it when the user asks to see a
+  pull request, a branch or a folder; the user does not paste the link.
+- Each server also writes a file in `~/.local/state/larch/servers/` (folder `0700`, files `0600`), named by a hash of the
+  source: port, process ID, source. `larch ls` lists the servers that still run, and removes the files of the ones
+  that stopped.
+- A skill in the plugin, `larch-open`: it names `open`, `ls` and `stop`. The contract test of step 4e checks it.
+- What an agent can open: any open pull request or branch on GitHub, and a local folder that holds a git working tree
+  (trusted as today, see "Trust"). The limits of the cache bound the disk.
+- Tests: `open` of a running source starts no second server; `ls` after a server is killed.
+
+### Later
+
+- **`larch compare A B`**: one map of the difference between two spikes, not two maps side by side (two maps have their
+  own layouts, so the same class is in another place in each). To decide first: compare the heads, or each spike with
+  its own base; and A and B in two repositories.
+- **A merged or closed pull request** by link.
+
+### Not planned: an app with tabs
+
+One process with tabs for all sources, a tab bar, split view, and a CLI that talks to it through a Unix socket. It was
+drafted and reviewed (2026-12-18). It is not planned, because:
+
+- It rebuilds the browser inside a browser tab: tabs, a URL field, split view, and one event stream shared between
+  the tabs (a browser opens at most 6 HTTP/1.1 connections to one host, so one stream for each tab blocks at 5).
+- All sources in one origin: hostile text from one pull request reaches the shell and the other tabs. One process
+  holds the graphs of several large repositories, and fails as one.
+- It needs a socket, a cookie, a confirm step, and sessions that can stop.
+- Split view does not compare two spikes (see "Later").
+
+Evidence that would change this: in real use, many Larch tabs at the same time, and losing track of them is a pain
+that `larch ls` and the page titles do not solve.
