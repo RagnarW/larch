@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Runs all checks in order and stops at the first failure. Prints the time of each step and the total.
-# Needs: Rust (stable), Node 22, git 2.37 or later, and Chromium for Playwright (cd ui && npx playwright install chromium).
+# Needs: Rust (stable), Node 22, git 2.44 or later (links and their tests; local mode needs 2.37), and Chromium for
+# Playwright (cd ui && npx playwright install chromium). Cargo runs with --locked, as the release build does: a change
+# of a version in Cargo.toml without the change of Cargo.lock fails here, not after the tag.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -40,9 +42,11 @@ live_tests() {
 step "format" cargo fmt --check
 step "UI type check and build" ui_build
 step "UI unit tests" bash -c "cd ui && node --test --test-reporter=dot test/*.test.ts"
-step "clippy" cargo clippy --workspace --all-targets -- -D warnings
-step "build the binary" cargo build --release
-step "cargo tests" cargo test --workspace
+step "clippy" cargo clippy --locked --workspace --all-targets -- -D warnings
+step "build the binary" cargo build --release --locked
+step "the notices of the Rust crates, as a release writes them" \
+  node scripts/rust-notices.mjs "$(rustc -vV | sed -n 's/^host: //p')" target/THIRD-PARTY-RUST.txt
+step "cargo tests" cargo test --locked --workspace
 step "contract tests on scenario repos" contract_tests
 step "live-mode tests, alone for the update times" live_tests
 step "Playwright smoke and live tests" bash -c "cd ui && npx playwright test"
