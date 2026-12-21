@@ -53,6 +53,7 @@ kbd { font: 10.5px var(--font); border: 1px solid var(--line); border-radius: 3p
 #sync[hidden], #keep[hidden] { display: none; }
 #sync[data-state="ahead"] { color: var(--fg); border-color: color-mix(in srgb, var(--sig) 60%, var(--line)); }
 #sync[data-state="off"] { color: var(--removed); border-color: color-mix(in srgb, var(--removed) 50%, var(--line)); }
+#sync[data-state="remote"] { color: var(--muted); }
 #keep:disabled { opacity: 0.45; cursor: default; }
 #banner { display: flex; gap: 12px; align-items: center; justify-content: center; padding: 6px 16px;
   background: color-mix(in srgb, var(--sig) 18%, var(--bg)); border-bottom: 1px solid var(--line); }

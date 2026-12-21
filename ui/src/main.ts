@@ -501,7 +501,8 @@ function flowLine(): string {
 
 function syncSection(): string {
   const s = data?.sync;
-  return s ? `<section><h4>Local checkout</h4><div class="text">${esc(s.note)}</div></section>` : '';
+  const title = s?.state === 'remote' ? 'From GitHub' : 'Local checkout';
+  return s ? `<section><h4>${title}</h4><div class="text">${esc(s.note)}</div></section>` : '';
 }
 
 /** PR templates often have HTML comments. GitHub does not show them, so they are left out here too. */
@@ -1285,10 +1286,11 @@ function renderSync(s: Sync | undefined) {
   if (!s) return;
   badge.textContent = (s.detached ? 'detached · ' : '') + SYNC_TEXT[s.state](s);
   badge.title = s.note + (s.tail ? '' : ' The timeline shows GitHub only.');
-  badge.dataset.state = s.tail ? s.state : 'off';
+  // A link of either kind (a pull request, or a branch whose commits show) is the same: as on GitHub, not off.
+  badge.dataset.state = s.state === 'remote' ? 'remote' : s.tail ? s.state : 'off';
   const live = data?.positions.some(p => p.kind === 'live') ?? false;
   const keep = $<HTMLButtonElement>('keep');
-  keep.hidden = !s.tail;
+  keep.hidden = !s.tail || s.state === 'remote'; // a clone of the cache has no working tree to keep
   keep.disabled = !live;
   keep.title = live ? 'Keep the working tree now as a snapshot step' : 'No changes since the last step';
 }

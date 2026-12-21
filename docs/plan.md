@@ -787,9 +787,34 @@ before and after each change.
 - The list of open pull requests and the stop branches are asked of GitHub at the same time. The list without the
   descriptions is no faster to get (2.6 s for 103 KB against 3.2 s for 830 KB: the time is GitHub's), and each
   description asked for alone costs 0.8 s; so the descriptions stay in the list.
+- GitHub once: the pull request of a branch is found in the same list as its stack (`open_pr_for_branch` asked for the
+  list a second time: about 3 s more for a branch with a pull request, as a checkout of the user's). A branch with no
+  pull request now asks for the list with the descriptions and for the stop branches (at the same time): about 0.6 s
+  more than the list alone, for the one list that a branch with a pull request needs.
+- The snapshots of the positions, made ahead on all cores (`GitHistory::prefetch`, `make_ahead`). A trace of git
+  (`GIT_TRACE2_EVENT`) showed that git is small (18 `ls-tree` of 0.05 s, 1.5 s in all); the time was the snapshot of
+  each position, a whole tree each (the list, 21,000 facts from memory, and the resolve), one after the other.
+  - While GitHub answers, other threads make the snapshots of the likely chain: the merge base of HEAD and
+    `origin/HEAD`, and the 100 commits of the first-parent chain nearest HEAD. When GitHub has answered, the guess
+    starts no more (a wrong guess, a far merge base, must not hold the build); what is done is kept.
+  - When the stack is known, the positions that the guess did not hold (the pull requests above HEAD) are made the
+    same way; for a branch with no pull request, its base and its commits, which the local part takes.
+  - Each build starts with none made ahead, drops them after the local part, and drops them at once when it fails.
+  - The guess is made in the thread that makes its snapshots (its git calls do not hold the call to GitHub), and the
+    flag that stops it is set also when the call to GitHub panics.
+    The line of the build in the log says how many of the snapshots it asked for were made ahead.
+  - The steps of a large parse made ahead show on the page while GitHub answers: the work runs then.
+  - Old and new binaries in turns, three runs each, on the same copy of the cache (the pull request had 23 positions):
+    17.9, 16.6, 17.8 s against 10.7, 11.2, 10.9 s; CPU about 9.0 s against 9.8 s; 20 of 23 snapshots made ahead
+    (the others are bases that are no position and not in the guess). The cost: the peak resident size, about 700 MB
+    against 1,160 MB (all positions are made at once, and about ten resolves run at the same time). An earlier run
+    with the guess alone (the base only, then the chain) was within the noise.
+  - A review found that a branch with no pull request in the clone cache showed no commit of the branch (a link has
+    no local part of its own, step 6b): the sync of such a source now has `tail`, and its commits are the part after
+    the base, as for a branch of the user's. The page shows no "Keep snapshot" for a source of the cache, the same badge
+    for a link of either kind, and "From GitHub" above the note of a link (not "Local checkout").
 - Not done: the fetch of the blobs and the parse after each other; a cold start of a link waits for the whole fetch
-  before the parse begins. The resolve and the compare of the positions (10 s on the busy machine) are the next
-  measure.
+  before the parse begins. The serial part of the timeline (above) is the next measure.
 
 ## Step 6: open by link (draft)
 

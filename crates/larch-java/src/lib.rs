@@ -61,7 +61,8 @@ impl JavaAnalyser {
         blobs: &mut dyn BlobSource,
         cache: &dyn Cache,
     ) -> Result<HashMap<String, Arc<FileFacts>>, Error> {
-        let mut memo = self.memo.lock().expect("the memo lock is not poisoned");
+        // A panic while the lock was held (a thread of the analysis) leaves the memo as it was: still good to use.
+        let mut memo = self.memo.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut facts: HashMap<String, Arc<FileFacts>> = HashMap::new();
         // Each blob once (a set: a tree has tens of thousands), first from memory.
         let mut seen: HashSet<&str> = HashSet::new();

@@ -27,6 +27,17 @@ use std::time::{Duration, Instant};
 pub const MAX_LOCAL_COMMITS: usize = 300;
 /// The base branches to try after `origin/HEAD`, when there is no `--base`.
 const BASE_CANDIDATES: [&str; 3] = ["origin/dev", "origin/main", "origin/master"];
+/// Sets the flag when it drops, also when a panic unwinds.
+struct SetOnDrop<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for SetOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// At most this many commits of the likely chain are made ahead while GitHub answers.
+const GUESSED: usize = 100;
 /// After a failed build for a branch, the next try for the same branch waits this long.
 const RETRY: Duration = Duration::from_secs(30);
 
@@ -195,6 +206,8 @@ impl<'a> Live<'a> {
         let result = reloaded.and_then(|()| self.build_remote(&branch));
         if result.is_err() {
             self.failed = Some((branch, Instant::now()));
+            // The snapshots made ahead of the build that failed: hundreds of MB on a large tree, of no more use.
+            self.history.forget_ahead();
         }
         result
     }
@@ -205,39 +218,91 @@ impl<'a> Live<'a> {
         let mut warnings = Vec::new();
         let progress = self.options.progress.clone();
         progress.restart();
+        // No snapshot made ahead of a build before (one that failed) stays.
+        self.history.forget_ahead();
         progress.begin(match (self.options.pr, branch) {
             (Some(n), _) => format!("Finding the stack of pull request #{n} on GitHub"),
             (None, Some(b)) => format!("Looking for a pull request of {b} on GitHub"),
             (None, None) => "Looking at HEAD".to_string(),
         });
-        let start = match (self.options.pr, &self.slug, branch) {
+        // GitHub, once: the open pull requests (with their descriptions), to find the pull request of the branch and
+        // its stack, and the stop branches at the first build. Its answer takes seconds on a large repository, so
+        // meanwhile other threads make the snapshots of the likely positions: the merge base of HEAD and
+        // `origin/HEAD`, and the first-parent chain from it to HEAD. Each is a whole tree, so this is most of the work.
+        let ask = self.slug.clone().filter(|_| self.options.pr.is_some() || branch.is_some());
+        // The guess, in the thread that makes it (its git calls do not hold the call to GitHub).
+        let guess = |git: &Git| -> Vec<String> {
+            let chain = || {
+                let base = git.resolve(&git.origin_head()?).ok()??;
+                let base = git.merge_base_or_none(&base, &head)?;
+                let mut chain = git.first_parent_chain(&base, &head).ok()?;
+                // The commits nearest HEAD: those are the positions, when the merge base is far back.
+                let chain = chain.split_off(chain.len().saturating_sub(GUESSED));
+                Some(std::iter::once(base).chain(chain).collect())
+            };
+            chain().unwrap_or_default()
+        };
+        let default = self.stops.is_none().then(|| self.git.default_branch());
+        let history = &self.history;
+        // When GitHub has answered, the guess starts no more snapshots: a wrong guess (a far merge base) must not hold
+        // the build. What is done is kept; the rest is made when the positions are known.
+        let answered = std::sync::atomic::AtomicBool::new(false);
+        let repo = self.git.repo().to_path_buf();
+        let (answers, ahead) = std::thread::scope(|scope| {
+            let ahead = ask.is_some().then(|| scope.spawn(|| history.prefetch(&guess(&Git::new(&repo)), &answered)));
+            // Set when this ends, also by a panic: the guess must not hold the build after the answer.
+            let answered_guard = SetOnDrop(&answered);
+            let answers = ask.as_ref().map(|slug| {
+                let stops = default.map(|default| scope.spawn(move || github::stop_branches(slug, default)));
+                let open = github::list_open(slug, true);
+                (open, stops.map(|h| h.join().expect("the gh thread does not panic")))
+            });
+            drop(answered_guard);
+            (answers, ahead.map(|h| h.join()))
+        });
+        // A snapshot made ahead that failed (or panicked) costs nothing: the build makes its own.
+        if let Some(Ok(made)) = ahead {
+            self.history.keep_ahead(made);
+        }
+        let (open, stops) = match answers {
+            Some((open, stops)) => (Some(open?), stops),
+            None => (None, None),
+        };
+        // The stop branches are kept when they came, also for a branch with no pull request now; their error counts
+        // only for a stack.
+        let stops_failed = match stops {
+            Some(Ok(stops)) => {
+                self.stops = Some(stops);
+                None
+            }
+            Some(Err(e)) => Some(e),
+            None => None,
+        };
+        let start = match (self.options.pr, branch, &open) {
             (Some(n), _, _) => Some(n),
-            (None, Some(slug), Some(b)) => github::open_pr_for_branch(slug, b)?,
+            (None, Some(b), Some(open)) => {
+                open.iter().find(|p| !p.is_cross_repository && &p.head_ref_name == b).map(|p| p.number)
+            }
             _ => None,
         };
         let (stack, segments, bottom, net_base, base_used) = if let Some(start) = start {
             let slug = self.slug.clone().ok_or("origin is not a GitHub repository, or gh does not run")?;
-            // Two calls to GitHub, at the same time: the list of open pull requests takes seconds on a large
-            // repository, and the stop branches (asked at the first build only) would wait for it.
-            let (stops, open) = match self.stops.clone() {
-                Some(stops) => (stops, github::list_open(&slug, true)?),
-                None => {
-                    let default = self.git.default_branch();
-                    let (stops, open) = std::thread::scope(|scope| {
-                        let stops = scope.spawn(|| github::stop_branches(&slug, default));
-                        let open = github::list_open(&slug, true);
-                        (stops.join().expect("the gh thread does not panic"), open)
-                    });
-                    let stops = stops?;
-                    self.stops = Some(stops.clone());
-                    (stops, open?)
-                }
-            };
+            let open = open.ok_or("no list of open pull requests")?;
+            if let Some(e) = stops_failed {
+                return Err(e);
+            }
+            let stops = self.stops.clone().unwrap_or_default();
             let prs = github::stack(&open, start, &slug, &stops, &mut warnings)?;
             progress.begin("Fetching the commits of the stack");
             fetch_missing(&self.git, &prs)?;
             progress.begin("Reading the history");
             let segments = timeline::segments(&mut self.history, &prs[0].base_ref_oid, &prs, &mut warnings)?;
+            // The positions that the guess did not hold (the pull requests above HEAD), on all cores: one at a time,
+            // each a whole tree, they were most of the build.
+            let positions = segments
+                .iter()
+                .flat_map(|s| [s.chain_base.clone(), s.base.clone()].into_iter().chain(s.commits.clone()));
+            self.history.make_ahead(positions.collect::<Vec<_>>());
             let (bottom, net_base) = (segments[0].chain_base.clone(), segments[0].base.clone());
             (Some(prs), segments, bottom, net_base, None)
         } else {
@@ -259,6 +324,8 @@ impl<'a> Live<'a> {
                 Some(first) => self.git.parents(first)?.into_iter().next().unwrap_or_else(|| net_base.clone()),
                 None => net_base.clone(),
             };
+            // The base and the commits of the branch, on all cores: the local part takes them one by one.
+            self.history.make_ahead(std::iter::once(bottom.clone()).chain(chain).collect::<Vec<_>>());
             (None, Vec::new(), bottom, net_base, Some(used))
         };
         let timeline = Timeline::remote(&mut self.history, &self.name, &segments, &bottom, &net_base, warnings)?;
@@ -281,6 +348,9 @@ impl<'a> Live<'a> {
         }
         self.update_local()?;
         self.retry = false;
+        // After the local part, which takes the commits of a branch made ahead.
+        let (taken, asked) = self.history.ahead_counts();
+        self.history.forget_ahead();
         let data = self.data.as_mut().expect("the local part was set");
         data.stats.index_millis = started.elapsed().as_millis() as u64;
         let what = start.map_or_else(
@@ -290,7 +360,7 @@ impl<'a> Live<'a> {
         let data = self.data();
         let note = data.sync.as_ref().map_or("", |s| s.note.as_str());
         println!(
-            "{what}: {} positions, {} types, {} ms. {note}",
+            "{what}: {} positions, {} types, {} ms, {taken} of {asked} snapshots made ahead. {note}",
             data.positions.len(),
             data.types.len(),
             data.stats.index_millis
@@ -526,7 +596,9 @@ impl<'a> Live<'a> {
                 ahead: 0,
                 behind: 0,
                 on_pr: None,
-                tail: false,
+                // A branch with no pull request: its commits are the part after the base, as for a branch of the
+                // user's (with no working tree here). With a pull request, the stack holds them.
+                tail: matches!(source, RemoteSource::Branch(_)) && self.stack.is_none(),
                 note: format!(
                     "{what} as on GitHub, in a clone of the cache of Larch. It does not change by itself: when GitHub \
                      changes, load the new version."

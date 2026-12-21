@@ -229,6 +229,10 @@ fn a_branch_with_no_pull_request_goes_stale_after_a_push() {
     assert_eq!(timeline["sync"]["state"], "remote");
     assert_eq!(timeline["sync"]["branch"], "spike");
     assert_eq!(timeline["sync"]["head"], github.head("spike"));
+    // The commit of the branch is a step of the timeline, not only the base (a link has no local part of its own).
+    let shas: Vec<&str> =
+        timeline["positions"].as_array().expect("positions").iter().filter_map(|p| p["sha"].as_str()).collect();
+    assert!(shas.contains(&github.head("spike").as_str()), "{shas:?}");
     git(&github.work, &["switch", "-q", "spike"]);
     java(&github.work, "Spike", "Store store; int n;");
     commit_and_push(&github.work, "spike", "Try more");
@@ -494,4 +498,40 @@ fn a_first_build_that_fails_shows_the_error_to_a_waiting_page_then_ends() {
     assert!(failed.contains("no-such-branch"), "{failed}");
     let status = exited(&mut child, std::time::Duration::from_secs(10));
     assert_eq!(status.and_then(|s| s.code()), Some(1), "the process ends with 1");
+}
+
+/// `serve` with its output in a file, until its first build is done: the line of the build.
+fn built_line(github: &GitHub, link: &str) -> String {
+    let log = github.root.path().join(format!("serve-{}.log", link.replace(['/', ':', '@'], "-")));
+    let mut command = github.serve(link);
+    command.stdout(std::fs::File::create(&log).expect("the log"));
+    let mut child = command.spawn().expect("larch starts");
+    let line = until("the first build", || {
+        let text = std::fs::read_to_string(&log).unwrap_or_default();
+        text.lines().find(|l| l.contains("snapshots made ahead")).map(String::from)
+    });
+    let _ = child.kill();
+    let _ = child.wait();
+    line
+}
+
+/// How many snapshots were made ahead, and how many the build asked for, from the line of the build.
+fn made_ahead(line: &str) -> (usize, usize) {
+    let words: Vec<&str> = line.split([' ', ',']).collect();
+    let at = words.iter().position(|w| *w == "snapshots").expect("the count");
+    (words[at - 3].parse().expect("made ahead"), words[at - 1].parse().expect("asked"))
+}
+
+/// The snapshots of the positions are made ahead, on all cores: the guess while GitHub answers (the chain of #1 up to
+/// HEAD), the rest when the stack is known (#2 above HEAD). A branch with no pull request: its commits, which the local
+/// part takes. Every snapshot that the build asks for was made ahead.
+#[test]
+fn every_snapshot_of_a_build_is_made_ahead() {
+    let github = GitHub::new();
+    let (taken, asked) = made_ahead(&built_line(&github, "https://github.com/o/shop/pull/1"));
+    assert!(asked >= 3, "the base and the commits of #1 and #2: {asked}");
+    assert_eq!(taken, asked, "every snapshot made ahead");
+    let (taken, asked) = made_ahead(&built_line(&github, "o/shop@spike"));
+    assert!(asked >= 2, "the base and the commit of the branch: {asked}");
+    assert_eq!(taken, asked, "every snapshot made ahead");
 }
