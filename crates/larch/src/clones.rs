@@ -8,7 +8,8 @@
 //! {cache}/clones/worktrees/{owner}/{repo}/branch-{short}-{hash}
 //! ```
 //!
-//! `{cache}` is `LARCH_CACHE`, or `~/.cache/larch`. Names are in lower case, as GitHub ignores case.
+//! `{cache}` is `LARCH_CACHE`, or `~/.cache/larch`. Names are in lower case, as GitHub ignores case. The cache keeps at
+//! most [`MAX_REPOS`] repositories and [`MAX_WORKTREES`] working trees, the last used; one whose server runs stays.
 //!
 //! The content of a clone is hostile, and Larch writes its whole config. Every git call is [`isolate`]d: no config of
 //! the user, no attributes (so no filter), https only. Larch reads only `.larch/` (flows and proposals) from the
@@ -21,6 +22,13 @@ use larch_core::Error;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+
+/// At most this many repositories and working trees are kept, the last used.
+pub const MAX_REPOS: usize = 20;
+pub const MAX_WORKTREES: usize = 50;
+
+/// A file in a repository of the cache whose time is the last use of the repository.
+const USED: &str = "larch-used";
 
 /// A fetch that takes longer stops with an error.
 const FETCH_LIMIT: Duration = Duration::from_secs(600);
@@ -43,6 +51,8 @@ pub struct Clones {
     root: PathBuf,
     /// The start of the URL of a repository: `https://github.com/`, or a folder of the tests.
     github: String,
+    max_repos: usize,
+    max_worktrees: usize,
 }
 
 impl Clones {
@@ -58,7 +68,7 @@ impl Clones {
     }
 
     fn new(root: PathBuf, github: String) -> Clones {
-        Clones { root, github }
+        Clones { root, github, max_repos: MAX_REPOS, max_worktrees: MAX_WORKTREES }
     }
 
     /// The URL of the repository, in lower case as the folders: GitHub ignores case, so one repository has one clone
@@ -123,16 +133,116 @@ impl Clones {
     /// The working tree of `target`, fetched now and checked out at its head. A second call for the same target uses
     /// the same folder.
     pub fn open(&self, slug: &Slug, target: &Target) -> Result<Checkout, Error> {
-        let repo = self.repo_dir(slug);
-        let _lock = self.lock(slug)?;
-        if !repo.join("HEAD").is_file() {
-            self.init(slug, &repo)?;
+        let (repo, checkout) = {
+            let repo = self.repo_dir(slug);
+            let _lock = self.lock(slug)?;
+            if !repo.join("HEAD").is_file() {
+                self.init(slug, &repo)?;
+            }
+            self.fetch(&repo, target)?;
+            let commit = self.head_of(&repo, target)?;
+            let dir = self.worktree_dir(slug, target)?;
+            self.check_out(&repo, &dir, &commit)?;
+            touch(&repo.join(USED))?;
+            touch(&dir.join(".git"))?;
+            (repo, Checkout { dir, commit })
+        };
+        // With the lock of this repository released: eviction takes the lock of each repository that it changes.
+        if let Err(e) = self.evict(&repo, &checkout.dir) {
+            eprintln!("larch: the clone cache could not be made smaller: {e}");
         }
-        self.fetch(&repo, target)?;
-        let commit = self.head_of(&repo, target)?;
-        let dir = self.worktree_dir(slug, target)?;
-        self.check_out(&repo, &dir, &commit)?;
-        Ok(Checkout { dir, commit })
+        Ok(checkout)
+    }
+
+    /// Removes the working trees and the repositories over the limits, the least recently used first. One whose server
+    /// runs stays, and so do the repository and the working tree of now (`keep_repo`, `keep_tree`): they are the
+    /// newest, but when the older ones are served, they would be next.
+    fn evict(&self, keep_repo: &Path, keep_tree: &Path) -> Result<(), Error> {
+        let mut trees = Vec::new();
+        for (owner, repo) in self.repo_names("worktrees")? {
+            for dir in folders(&self.root.join("worktrees").join(&owner).join(&repo)) {
+                trees.push((used(&dir.join(".git")), owner.clone(), repo.clone(), dir));
+            }
+        }
+        trees.sort();
+        let mut excess = trees.len().saturating_sub(self.max_worktrees);
+        for (seen, owner, repo, dir) in trees {
+            if excess == 0 {
+                break;
+            }
+            if dir == keep_tree || serving(&dir) {
+                continue;
+            }
+            let Ok(_lock) = self.lock_names(&owner, &repo) else { continue };
+            // Under the lock, again: another process can have opened it, or started its server, since the list.
+            if used(&dir.join(".git")) != seen || serving(&dir) {
+                continue;
+            }
+            let bare = self.root.join("repos").join(&owner).join(format!("{repo}.git"));
+            let removed = match dir.to_str() {
+                Some(path) if self.run(&bare, &["worktree", "remove", "--force", "--", path]).is_ok() => Ok(()),
+                _ => remove(&dir).map(|()| {
+                    let _ = self.run(&bare, &["worktree", "prune"]);
+                }),
+            };
+            match removed {
+                Ok(()) => excess -= 1,
+                Err(e) => eprintln!("larch: cannot remove {} from the clone cache: {e}", dir.display()),
+            }
+        }
+        let mut repos: Vec<_> = self
+            .repo_names("repos")?
+            .into_iter()
+            .filter_map(|(owner, name)| {
+                let repo = name.strip_suffix(".git")?.to_string();
+                let bare = self.root.join("repos").join(&owner).join(&name);
+                Some((used(&bare.join(USED)), owner, repo, bare))
+            })
+            .collect();
+        repos.sort();
+        let mut excess = repos.len().saturating_sub(self.max_repos);
+        let busy = |owner: &str, repo: &str| {
+            folders(&self.root.join("worktrees").join(owner).join(repo)).iter().any(|dir| serving(dir))
+        };
+        for (seen, owner, repo, bare) in repos {
+            if excess == 0 {
+                break;
+            }
+            if bare == keep_repo || busy(&owner, &repo) {
+                continue;
+            }
+            let Ok(_lock) = self.lock_names(&owner, &repo) else { continue };
+            if used(&bare.join(USED)) != seen || busy(&owner, &repo) {
+                continue;
+            }
+            let trees = self.root.join("worktrees").join(&owner).join(&repo);
+            match remove(&bare).and_then(|()| remove(&trees)) {
+                Ok(()) => excess -= 1,
+                Err(e) => eprintln!("larch: cannot remove {} from the clone cache: {e}", bare.display()),
+            }
+        }
+        Ok(())
+    }
+
+    /// The `{owner}/{name}` folders below `kind` (`repos` or `worktrees`), which must be a real folder of the cache.
+    /// Symbolic links, files, lock files and the temporary folders of a new clone are not repositories.
+    fn repo_names(&self, kind: &str) -> Result<Vec<(String, String)>, Error> {
+        let dir = self.root.join(kind);
+        if std::fs::symlink_metadata(&dir).is_err() {
+            return Ok(Vec::new());
+        }
+        self.make_dir(&dir)?;
+        let mut names = Vec::new();
+        for owner in folders(&dir) {
+            for repo in folders(&owner) {
+                let (Some(owner), Some(repo)) = (owner.file_name(), repo.file_name()) else { continue };
+                let (Some(owner), Some(repo)) = (owner.to_str(), repo.to_str()) else { continue };
+                if !repo.starts_with('.') {
+                    names.push((owner.to_string(), repo.to_string()));
+                }
+            }
+        }
+        Ok(names)
     }
 
     /// The branch of a `/tree/` link: the longest branch on GitHub that `rest` starts with (`feat/a` for
@@ -308,10 +418,47 @@ impl Clones {
     /// fetch and check out one after the other.
     fn lock(&self, slug: &Slug) -> Result<Lock, Error> {
         let (owner, repo) = Self::parts(slug);
+        self.lock_names(&owner, &repo)
+    }
+
+    fn lock_names(&self, owner: &str, repo: &str) -> Result<Lock, Error> {
         let dir = self.root.join("repos").join(owner);
         self.make_dir(&dir)?;
         Lock::take(&dir.join(format!("{repo}.lock")))
     }
+}
+
+/// The folders in `dir`: not symbolic links to folders, and not files. None when `dir` cannot be read.
+fn folders(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    entries.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).collect()
+}
+
+/// Removes a folder of the cache, and is content when it is gone already (another process removed it). A symbolic link
+/// in it is removed, not followed.
+fn remove(dir: &Path) -> Result<(), Error> {
+    match std::fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+/// Sets the time of the file to now, and makes it when it is not there.
+fn touch(path: &Path) -> Result<(), Error> {
+    let file = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    file.set_modified(std::time::SystemTime::now())?;
+    Ok(())
+}
+
+/// The time of the last use: the time of the file, or the start of time when it is not there.
+fn used(path: &Path) -> std::time::SystemTime {
+    std::fs::metadata(path).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH)
+}
+
+/// True when a larch server runs for the working tree `dir`.
+fn serving(dir: &Path) -> bool {
+    dir.join(".git").is_file()
+        && crate::server_file::ServerFile::of(&crate::git::Git::new(dir)).is_ok_and(|f| f.running().is_some())
 }
 
 /// The SHA-1 of `name` as a blob, by git: a stable hash with no crate.
@@ -589,6 +736,79 @@ mod tests {
         for t in threads {
             t.join().expect("no panic").expect("each open works");
         }
+    }
+
+    /// A larch server for the working tree `dir`: a server file with this process and a port that answers.
+    fn fake_server(dir: &Path) -> std::net::TcpListener {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let port = listener.local_addr().expect("an address").port();
+        let file = crate::server_file::ServerFile::of(&crate::git::Git::new(dir)).expect("the server file");
+        file.write(port, dir).expect("the server file is written");
+        listener
+    }
+
+    /// Sets the last use of a file to `seconds` ago: explicit times, so the order holds also where file times have a
+    /// precision of one second.
+    fn used_ago(path: &Path, seconds: u64) {
+        let file = std::fs::OpenOptions::new().append(true).open(path).expect("the file");
+        file.set_modified(std::time::SystemTime::now() - Duration::from_secs(seconds)).expect("the time");
+    }
+
+    #[test]
+    fn the_least_recently_used_working_trees_go_but_one_that_is_served() {
+        let (_root, mut clones, _work) = origin();
+        clones.max_worktrees = 2;
+        let oldest = clones.open(&slug(), &Target::Pr(7)).expect("#7");
+        let _server = fake_server(&oldest.dir);
+        used_ago(&oldest.dir.join(".git"), 30);
+        let second = clones.open(&slug(), &branch("feat/a")).expect("feat/a");
+        used_ago(&second.dir.join(".git"), 20);
+        let third = clones.open(&slug(), &branch("feat-a")).expect("feat-a");
+        assert!(oldest.dir.is_dir(), "a working tree whose server runs stays");
+        assert!(!second.dir.exists(), "the least recently used goes");
+        assert!(third.dir.is_dir(), "the one just used stays");
+        // Its repository forgot it: the next open makes it again.
+        let again = clones.open(&slug(), &branch("feat/a")).expect("feat/a again");
+        assert_eq!(again.dir, second.dir);
+        assert!(again.dir.join(".larch/flows/a.json").is_file());
+    }
+
+    #[test]
+    fn the_least_recently_used_repository_goes_with_its_working_trees() {
+        let (root, mut clones, _work) = origin();
+        let other = root.path().join("github.com/o/other.git");
+        git(root.path(), &["clone", "-q", "--bare", "github.com/o/shop.git", other.to_str().expect("UTF-8")]);
+        git(&other, &["config", "uploadpack.allowFilter", "true"]);
+        git(&other, &["config", "uploadpack.allowAnySHA1InWant", "true"]);
+        clones.max_repos = 1;
+        let repo = |name: &str| root.path().join(format!("cache/clones/repos/o/{name}.git"));
+        let shop = clones.open(&slug(), &Target::Pr(7)).expect("shop");
+        used_ago(&repo("shop").join(USED), 30);
+        let other_slug = Slug::new("o", "other").expect("a slug");
+        clones.open(&other_slug, &branch("feat/a")).expect("other");
+        assert!(!repo("shop").exists(), "the older repository goes");
+        assert!(!shop.dir.exists(), "with its working trees");
+        // A repository with a working tree that is served stays, and so does the one just used.
+        let shop = clones.open(&slug(), &Target::Pr(7)).expect("shop again");
+        let _server = fake_server(&shop.dir);
+        used_ago(&repo("shop").join(USED), 30);
+        clones.open(&other_slug, &branch("feat-a")).expect("other again");
+        assert!(repo("shop").is_dir(), "a served repository stays");
+        assert!(repo("other").is_dir(), "the one just used stays");
+    }
+
+    #[test]
+    fn eviction_follows_no_symbolic_link() {
+        let (root, mut clones, _work) = origin();
+        clones.max_worktrees = 0;
+        clones.max_repos = 0;
+        let outside = root.path().join("outside");
+        std::fs::create_dir_all(outside.join("repo/tree")).expect("folders outside the cache");
+        clones.open(&slug(), &Target::Pr(7)).expect("#7");
+        std::os::unix::fs::symlink(&outside, root.path().join("cache/clones/worktrees/x")).expect("a link");
+        std::os::unix::fs::symlink(&outside, root.path().join("cache/clones/repos/x")).expect("a link");
+        clones.open(&slug(), &branch("feat/a")).expect("feat/a");
+        assert!(outside.join("repo/tree").is_dir(), "eviction went through a link");
     }
 
     #[test]

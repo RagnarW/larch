@@ -130,6 +130,16 @@ impl GitHub {
         command
     }
 
+    /// `larch stop <link>`, with this GitHub.
+    fn stop(&self, link: &str) -> std::process::Output {
+        let mut command = larch(&self.root.path().join("cache"));
+        command
+            .args(["stop", link])
+            .env("LARCH_TEST_GITHUB", format!("file://{}/github.com/", self.root.path().display()))
+            .env("PATH", format!("{}:{}", self.bin.display(), std::env::var("PATH").unwrap_or_default()));
+        command.output().expect("larch runs")
+    }
+
     fn ran(&self) -> PathBuf {
         self.root.path().join("ran")
     }
@@ -225,4 +235,57 @@ fn a_link_that_is_not_one_stops_before_any_git_call() {
         assert!(!output.status.success(), "{link}");
         assert!(!github.root.path().join("cache/clones").exists(), "{link}: the cache was touched");
     }
+}
+
+/// Opens an event stream, as a page does, and keeps it open while the value lives.
+fn page(port: u16) -> std::net::TcpStream {
+    use std::io::{Read, Write};
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).expect("the server accepts");
+    write!(stream, "GET /api/events HTTP/1.1\r\nHost: localhost\r\n\r\n").expect("the request is sent");
+    let mut first = [0; 12];
+    stream.read_exact(&mut first).expect("the stream starts");
+    stream
+}
+
+fn exited(server: &mut common::server::Server, within: std::time::Duration) -> Option<std::process::ExitStatus> {
+    let end = std::time::Instant::now() + within;
+    while std::time::Instant::now() < end {
+        if let Some(status) = server.child.try_wait().expect("the process") {
+            return Some(status);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    None
+}
+
+#[test]
+fn a_server_of_a_link_stops_when_no_page_is_open_and_on_larch_stop() {
+    let github = GitHub::new();
+    let worktree = github.root.path().join("cache/clones/worktrees/o/shop/pr-1");
+    let server_file = || out(&worktree, &["rev-parse", "--absolute-git-dir"]) + "/larch/server.json";
+
+    // No page: it stops by itself, and removes its server file.
+    let mut command = github.serve("github.com/o/shop/pull/1");
+    command.arg("--idle-ms").arg("1500");
+    let mut server = serve(command);
+    let status = exited(&mut server, std::time::Duration::from_secs(20)).expect("it stops when no page is open");
+    assert!(status.success());
+    assert!(!Path::new(&server_file()).exists(), "the server file goes");
+
+    // A page is open: it runs on, until `larch stop` with the same link.
+    let mut command = github.serve("https://github.com/o/shop/pull/1");
+    command.arg("--idle-ms").arg("1500");
+    let mut server = serve(command);
+    let _page = page(server.port);
+    assert!(exited(&mut server, std::time::Duration::from_secs(4)).is_none(), "it runs while a page is open");
+    let stop = github.stop("https://github.com/o/shop/pull/1");
+    assert!(stop.status.success(), "{}", String::from_utf8_lossy(&stop.stderr));
+    assert!(String::from_utf8_lossy(&stop.stdout).contains("Stopped the larch server"));
+    assert!(exited(&mut server, std::time::Duration::from_secs(10)).is_some(), "larch stop stops it");
+    assert!(!Path::new(&server_file()).exists(), "the server file goes");
+
+    // Nothing runs: `larch stop` says so, and exits 0.
+    let none = github.stop("o/shop@spike");
+    assert!(none.status.success());
+    assert!(String::from_utf8_lossy(&none.stdout).contains("No larch server runs"), "{none:?}");
 }

@@ -43,6 +43,9 @@ pub struct Settings {
     pub interval: Duration,
     /// How often HEAD and the working tree are checked.
     pub tick: Duration,
+    /// Stop when no page has had an event stream open for this long. None: run until stopped. For a link, whose
+    /// server can run in the background (`larch open`).
+    pub idle: Option<Duration>,
 }
 
 /// The work that a request asks of the thread that owns the live state.
@@ -103,6 +106,7 @@ impl Shared {
             "lastCheck": s.last_check,
             "quietSeconds": self.quiet_seconds,
             "ticks": s.ticks,
+            "pid": std::process::id(),
         });
         if let Some(problem) = &s.problem {
             status["problem"] = json!(problem);
@@ -192,7 +196,7 @@ pub fn run(repo: &Path, options: Options, settings: Settings) -> Result<(), Erro
         std::process::exit(130);
     })
     .map_err(|e| format!("cannot handle Ctrl-C: {e}"))?;
-    let result = serve(server, port, repo.to_path_buf(), options, settings);
+    let result = serve(server, port, repo.to_path_buf(), options, settings, server_file.clone());
     server_file.remove();
     result
 }
@@ -203,6 +207,7 @@ fn serve(
     repo: PathBuf,
     options: Options,
     settings: Settings,
+    server_file: ServerFile,
 ) -> Result<(), Error> {
     warn_without_ui();
     let (commands, received) = mpsc::channel();
@@ -250,6 +255,10 @@ fn serve(
     let checker = Arc::clone(&shared);
     let interval = settings.interval;
     std::thread::spawn(move || check_github(&checker, interval));
+    if let Some(idle) = settings.idle {
+        let watched = Arc::clone(&shared);
+        std::thread::spawn(move || stop_when_idle(&watched, idle, &server_file));
+    }
 
     let url = format!("http://127.0.0.1:{port}/");
     println!("Serving {url} (auto-refresh every {} s). Stop with Ctrl-C.", settings.interval.as_secs());
@@ -364,6 +373,28 @@ fn rebuild(live: &mut Live, shared: &Shared) {
     }
     shared.state().indexing = false;
     shared.broadcast_status();
+}
+
+/// Stops the process when no event stream has been open for `idle`: no page shows the data. The clock starts after the
+/// first build. It stops also when the working tree went (the clone cache removed it): its server file went with it,
+/// so no `larch stop` can find this process. A stop during a reload is safe: the next open makes a half-made working
+/// tree again.
+fn stop_when_idle(shared: &Shared, idle: Duration, server_file: &ServerFile) {
+    let mut seen = Instant::now();
+    loop {
+        std::thread::sleep((idle / 4).min(Duration::from_secs(1)));
+        if !shared.repo.join(".git").exists() {
+            println!("The working tree {} went: larch stops.", shared.repo.display());
+            std::process::exit(0);
+        }
+        if shared.streams.load(Ordering::SeqCst) > 0 {
+            seen = Instant::now();
+        } else if seen.elapsed() >= idle {
+            println!("No page was open for {} s: larch stops.", idle.as_secs());
+            server_file.remove();
+            std::process::exit(0);
+        }
+    }
 }
 
 /// Checks GitHub at each interval. On a change: builds again when auto-refresh is on, else marks the data stale.

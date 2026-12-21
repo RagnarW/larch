@@ -64,6 +64,23 @@ impl ServerFile {
     }
 }
 
+/// Asks the process with this ID to stop (SIGTERM). A server removes its server file when it stops.
+pub fn terminate(pid: u32) -> Result<(), Error> {
+    #[cfg(unix)]
+    {
+        let pid = libc::pid_t::try_from(pid).map_err(|_| format!("not a process ID: {pid}"))?;
+        // SAFETY: kill with a process ID and a signal number has no memory effects.
+        if unsafe { libc::kill(pid, libc::SIGTERM) } != 0 {
+            return Err(format!("cannot stop process {pid}: {}", std::io::Error::last_os_error()).into());
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        Err(format!("cannot stop process {pid} here").into())
+    }
+}
+
 /// True when a process with this ID runs.
 fn alive(pid: u32) -> bool {
     #[cfg(unix)]
@@ -94,10 +111,22 @@ fn answers(port: u16) -> bool {
 
 /// Sends a POST with no body to a server on this machine. Gives the status code and the body of the answer.
 pub fn post(port: u16, path: &str) -> Result<(u16, String), Error> {
+    request(port, "POST", path)
+}
+
+/// Sends a GET to the server on `port`, and returns the status code and the body.
+pub fn get(port: u16, path: &str) -> Result<(u16, String), Error> {
+    request(port, "GET", path)
+}
+
+fn request(port: u16, method: &str, path: &str) -> Result<(u16, String), Error> {
     let mut stream = TcpStream::connect_timeout(&address(port), Duration::from_secs(5))?;
     // A snapshot of a large working tree can take a while.
     stream.set_read_timeout(Some(Duration::from_secs(300)))?;
-    write!(stream, "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
+    write!(
+        stream,
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    )?;
     let mut answer = Vec::new();
     let mut buffer = [0; 8192];
     loop {

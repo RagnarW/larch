@@ -29,7 +29,7 @@ Larch shows the changes of a branch or a stack of pull requests as an architectu
    the user. One server for each source, in browser tabs. Draft, not started.
    - 6a. Small fixes: safe git options, links with `https:` only, page titles. Done.
    - 6b. `larch serve <uri>`: a strict parse of the link, and a clone cache of Larch's own, with a sparse working tree
-     for each source. Done but the cache limits, the idle stop and `larch stop`.
+     for each source; the cache limits, the idle stop and `larch stop`. Done.
    - 6c. `larch open`, `larch ls` and `larch stop`, and a skill for agents.
    Later: `larch compare A B`. An app with tabs in one process is not planned (see the end of step 6).
 
@@ -881,8 +881,14 @@ The layout, in `{cache}/clones/` (`LARCH_CACHE`, or `~/.cache/larch`), in lower 
 - **One lock file for each repository** (`repos/{owner}/{repo}.lock`, `flock`, `O_NOFOLLOW`) while a clone is made,
   fetched and checked out. The folders of the cache are made with mode 0700, and a symbolic link below the root of the
   cache is refused.
-- Not done yet: at most 20 repositories and 50 working trees, the last used kept; eviction skips a working tree whose
-  `server.json` names a server that runs.
+- **Limits**: at most 20 repositories and 50 working trees. After each open, with the lock of that repository
+  released, the least recently used go (the time of `larch-used` in a repository, of `.git` in a working tree), each
+  under the lock of its repository; one lock at a time, so two processes cannot deadlock. One whose `server.json`
+  names a server that runs stays, and so do the repository and the working tree just opened: when the older ones are
+  served, they would be next. Under the lock, each is checked again: another process can have opened it (its time
+  changed) or started its server since the list. Eviction follows no symbolic link (the folders are listed by their
+  own type, and the lock refuses a link on its way). An error with one (another process removed it, a lock that
+  fails) is a warning, and eviction goes on with the next; a failed eviction is no error of the open.
 - Not done: a `/tree/` link of a private repository (`ls-remote` runs outside the clone, with no credential helper);
   use `owner/repo@branch` there.
 
@@ -903,10 +909,19 @@ The layout, in `{cache}/clones/` (`LARCH_CACHE`, or `~/.cache/larch`), in lower 
   before it, and marked the new data stale; nothing cleared that. The state now counts the data published, and a
   check whose data was replaced while it ran changes nothing. (With auto-refresh on, the race queued one build more.)
 
-**Background servers.** `larch open` starts the server with `setsid`; it writes to
-`~/.local/state/larch/logs/{name}.log`. A server of a remote source stops by itself when no page has had an event
-stream open for 30 minutes. `larch stop <uri>` stops one at once. Today `check_github` loops for ever: the session
-needs a stop flag that the check thread reads.
+**Background servers** (done). A server of a link stops by itself when no page has had an event stream open for 30
+minutes (`--idle-ms`, hidden, for the tests); the clock starts after the first build. It removes its `server.json`
+and exits 0, so the process ends with its threads (no stop flag is needed in the check on GitHub). A stop during a
+reload is safe: the next open makes a half-made working tree again. It stops also when its working tree went (the
+server file went with it, so `larch stop` could not find it). A page that closes counts as open until a write to its
+stream fails (the comment every 15 s).
+
+`larch stop [SOURCE]` (a path, or a link as for `serve`) sends SIGTERM to the server of the source and waits for it to
+go. The process and the port of a stale server file can both be reused, so it signals the process only when the
+server on the port says, in `/api/status` (`pid`), that it is that process. It exits 0 also when none runs; a path that
+is no working tree is an error. For a link it makes the root of the cache (the hash of a branch name is made by git
+there), and for a `/tree/` link it asks GitHub for the branches. `larch open` (6c) starts the server in the
+background.
 
 **Tests:**
 
@@ -932,7 +947,16 @@ needs a stop flag that the check thread reads.
   plain git with the same config runs it. A branch with no pull request, served with `GIT_DIR` and `GIT_WORK_TREE` of
   the user's clone set (as from a hook): it shows the branch, goes stale after a push, and the user's clone gets no
   config and no ref (it fails when the `GIT_*` variables are kept). Hostile links stop before the cache is made.
-- Not done yet: eviction; a server with no page stops after the idle time; `larch stop`.
+- Limits (unit tests): with a limit of 2 working trees, the least recently used goes, a served one (a fake server: a
+  server file with the test process and a port that answers) stays, and the one just opened stays; a removed working
+  tree is made again by the next open. With a limit of 1 repository, the older one goes with its working trees; a
+  served one stays, and the one just opened too (this test found that it went when the older one was served).
+- Eviction follows no symbolic link: links in `worktrees/` and `repos/` to a folder outside the cache, with limits of
+  0; the folder stays (it goes when neither rule holds).
+- The tests set the times of the files (`set_modified`), not sleeps: some file systems keep whole seconds.
+- `tests/remote.rs`: with no page, a server of a link stops after the idle time and removes its server file (the test
+  fails without the idle stop); with an event stream open it runs on, and `larch stop <link>` stops it; `larch stop`
+  of a source with no server exits 0 and says so.
 
 ### 6c. `larch open` and `larch ls`, for agents
 

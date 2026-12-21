@@ -120,6 +120,9 @@ enum Command {
         /// The quiet period in milliseconds, in place of --quiet (for tests).
         #[arg(long, hide = true)]
         quiet_ms: Option<u64>,
+        /// Stop when no page has been open for this many milliseconds (for tests; a link stops after 30 minutes).
+        #[arg(long, hide = true)]
+        idle_ms: Option<u64>,
         /// How often HEAD and the working tree are checked, in milliseconds (for tests).
         #[arg(long, hide = true, default_value_t = 500, value_parser = clap::value_parser!(u64).range(1..))]
         tick_ms: u64,
@@ -170,6 +173,11 @@ enum Command {
         /// The working tree. Default: the one that holds the current folder.
         #[arg(long, default_value = ".")]
         repo: PathBuf,
+    },
+    /// Stop the server of a source: a path to a working tree, or a link (as for `serve`). Exits 0 also when none runs.
+    Stop {
+        /// The source. Default: the working tree that holds the current folder.
+        source: Option<String>,
     },
 }
 
@@ -224,6 +232,7 @@ fn main() -> ExitCode {
             quiet,
             quiet_ms,
             tick_ms,
+            idle_ms,
             no_local,
             no_open,
             proposals,
@@ -235,6 +244,7 @@ fn main() -> ExitCode {
                 open: !no_open,
                 interval: Duration::from_secs(interval),
                 tick: Duration::from_millis(tick_ms),
+                idle: idle_ms.map(Duration::from_millis),
             };
             let source = match source {
                 Some(input) => source::parse(&input),
@@ -261,6 +271,10 @@ fn main() -> ExitCode {
                 .and_then(|top| with_cache(|cache| Ok(proposals::run(&top, &name, &command, &rest, &args, cache))))
         }
         Command::Snapshot { repo } => working_tree(repo).and_then(|top| snapshot_now(&top)),
+        Command::Stop { source } => source::parse(source.as_deref().unwrap_or("."))
+            .and_then(source_dir)
+            .and_then(|dir| stop(&dir))
+            .map(|()| ExitCode::SUCCESS),
     };
     match result {
         Ok(code) => code,
@@ -315,6 +329,9 @@ fn serve_source(
             (slug, Target::Branch(branch))
         }
     };
+    // A server of a link can run in the background: it stops when no page has been open for a while.
+    let mut settings = settings;
+    settings.idle = settings.idle.or(Some(IDLE));
     // A server of this source runs: show it, and leave its working tree as it is.
     let dir = clones.worktree_dir(&slug, &target)?;
     if dir.join(".git").is_file() && live_server::show_running(&dir, settings.open)? {
@@ -335,6 +352,63 @@ fn serve_source(
     });
     options.reload = Some(Box::new(move || clones.open(&slug, &target).map(|_| ())));
     live_server::run(&checkout.dir, options, settings)
+}
+
+/// A server of a link stops when no page has been open for this long.
+const IDLE: Duration = Duration::from_secs(30 * 60);
+
+/// The working tree of a source: the user's, or the one of a link in the clone cache (which may not exist yet).
+fn source_dir(source: source::Source) -> Result<PathBuf, Error> {
+    use clones::Target;
+    use source::Source;
+    if let Source::Local { path } = source {
+        return working_tree(home(path)?);
+    }
+    git::isolate_process();
+    let clones = clones::Clones::from_env()?;
+    match source {
+        Source::Local { .. } => unreachable!("returned above"),
+        Source::Pr { slug, number } => clones.worktree_dir(&slug, &Target::Pr(number)),
+        Source::Branch { slug, branch } => clones.worktree_dir(&slug, &Target::Branch(branch)),
+        Source::Tree { slug, rest } => {
+            let branch = clones.resolve_tree(&slug, &rest)?;
+            clones.worktree_dir(&slug, &Target::Branch(branch))
+        }
+    }
+}
+
+/// Stops the server of the working tree `dir` (SIGTERM: it removes its server file), and waits for it to go.
+fn stop(dir: &Path) -> Result<(), Error> {
+    let running = match dir.join(".git").exists() {
+        true => server_file::ServerFile::of(&git::Git::new(dir))?.running().map(|r| (r, dir)),
+        false => None,
+    };
+    let Some((running, dir)) = running else {
+        println!("No larch server runs for {}", dir.display());
+        return Ok(());
+    };
+    // The process and the port of a server file can both be reused after a server was killed: signal the process only
+    // when the server on the port says that it is that process.
+    let (_, body) = server_file::get(running.port, "/api/status")?;
+    let pid = serde_json::from_str::<serde_json::Value>(&body).ok().and_then(|s| s["pid"].as_u64());
+    if pid != Some(u64::from(running.pid)) {
+        return Err(format!(
+            "the server file of {} names process {}, but its port answers as another",
+            dir.display(),
+            running.pid
+        )
+        .into());
+    }
+    server_file::terminate(running.pid)?;
+    let file = server_file::ServerFile::of(&git::Git::new(dir))?;
+    for _ in 0..100 {
+        if file.running().is_none() {
+            println!("Stopped the larch server at {}", running.url());
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Err(format!("the larch server at {} (process {}) does not stop", running.url(), running.pid).into())
 }
 
 /// The clone cache needs git 2.44 or later: `GIT_NO_LAZY_FETCH` (else each blob of a large tree is a fetch of its
