@@ -46,6 +46,8 @@ pub struct Settings {
     /// Stop when no page has had an event stream open for this long. None: run until stopped. For a link, whose
     /// server can run in the background (`larch open`).
     pub idle: Option<Duration>,
+    /// The source as the user named it, for the list of the user's servers (`larch ls`). None: the working tree.
+    pub source: Option<String>,
 }
 
 /// The work that a request asks of the thread that owns the live state.
@@ -184,7 +186,8 @@ pub fn run(repo: &Path, options: Options, settings: Settings) -> Result<(), Erro
     if show_running(repo, settings.open)? {
         return Ok(());
     }
-    let server_file = ServerFile::of(&Git::new(repo))?;
+    let label = settings.source.clone().unwrap_or_else(|| repo.display().to_string());
+    let server_file = ServerFile::of(&Git::new(repo))?.listed(label);
     let server = tiny_http::Server::http(("127.0.0.1", settings.port))
         .map_err(|e| format!("cannot listen on port {}: {e}", settings.port))?;
     let port = server.server_addr().to_ip().map_or(settings.port, |a| a.port());

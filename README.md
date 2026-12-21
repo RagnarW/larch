@@ -32,6 +32,13 @@ Status: early. These commands work:
   GitHub for new heads. A pull request from a fork is a stack of one; for one that you checked out (`gh pr checkout
   N`), give its number with `--pr N`, as its branch belongs to the fork. `larch snapshot` keeps the working tree now as
   a snapshot, for a hook at the end of an agent's turn.
+- `larch serve LINK` serves a pull request or a branch on GitHub with no clone of yours:
+  `https://github.com/OWNER/REPO/pull/N`, `https://github.com/OWNER/REPO/tree/BRANCH` or `OWNER/REPO@BRANCH`. Larch
+  keeps its own clones in `~/.cache/larch/clones`. The page does not change by itself: when GitHub changes, it offers
+  to load the new version. It needs git 2.44 or later.
+- `larch open SOURCE` shows a path or a link in the browser: the page of its running server, or a new server in the
+  background, which stops 30 minutes after its last page closed. `larch ls` lists the servers that run, and `larch stop
+  SOURCE` stops one. The `larch-open` skill of the plugin lets an agent open a pull request for you.
 - `larch serve --timeline FILE` serves a stored timeline instead: the map of one pull request, one commit, or the
   whole stack.
 - `larch proposal save|agree|restore|note|realized|check|guide --name NAME` keeps a planned architecture change as

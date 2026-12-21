@@ -43,9 +43,10 @@ export function git(dir, ...args) {
 /** The folder of Larch in a working tree, for its flows and proposals. */
 export const TOOL_DIR = '.larch';
 
-/** The cache variable for the binary: it points at the folder of the test, so no test writes to the cache of the user. */
+/** The cache and state variables for the binary: they point at folders of the test, so no test writes to the cache or
+ * the list of servers of the user. */
 export function cacheEnv(folder) {
-  return { LARCH_CACHE: folder };
+  return { LARCH_CACHE: folder, LARCH_STATE: `${folder}-state` };
 }
 
 /** Runs the larch binary in dir, with the cache in the folder next to dir. Returns { code, out, err }. */

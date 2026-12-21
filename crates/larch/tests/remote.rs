@@ -132,9 +132,14 @@ impl GitHub {
 
     /// `larch stop <link>`, with this GitHub.
     fn stop(&self, link: &str) -> std::process::Output {
+        self.run(&["stop", link])
+    }
+
+    /// The binary with `args`, with this GitHub. A server that `open` starts stops 60 s after its last page.
+    fn run(&self, args: &[&str]) -> std::process::Output {
         let mut command = larch(&self.root.path().join("cache"));
         command
-            .args(["stop", link])
+            .args(args)
             .env("LARCH_TEST_GITHUB", format!("file://{}/github.com/", self.root.path().display()))
             .env("PATH", format!("{}:{}", self.bin.display(), std::env::var("PATH").unwrap_or_default()));
         command.output().expect("larch runs")
@@ -288,4 +293,98 @@ fn a_server_of_a_link_stops_when_no_page_is_open_and_on_larch_stop() {
     let none = github.stop("o/shop@spike");
     assert!(none.status.success());
     assert!(String::from_utf8_lossy(&none.stdout).contains("No larch server runs"), "{none:?}");
+}
+
+/// The address that `larch open` printed last.
+fn opened(output: &std::process::Output) -> String {
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}\n{}", String::from_utf8_lossy(&output.stderr));
+    text.lines().last().expect("an address").to_string()
+}
+
+fn listed(github: &GitHub) -> Vec<String> {
+    let output = github.run(&["ls"]);
+    assert!(output.status.success());
+    String::from_utf8_lossy(&output.stdout).lines().map(String::from).collect()
+}
+
+#[test]
+fn larch_open_starts_a_server_in_the_background_once_and_larch_ls_lists_it() {
+    let github = GitHub::new();
+    let idle = ["--no-open", "--idle-ms", "60000"];
+    let link = "https://github.com/o/shop/pull/1";
+    let url = opened(&github.run(&[&["open", link][..], &idle].concat()));
+    assert!(url.starts_with("http://127.0.0.1:"), "{url}");
+    let port: u16 = url.trim_end_matches('/').rsplit(':').next().and_then(|p| p.parse().ok()).expect("a port");
+    assert_eq!(prs(&json(port, "/api/timeline")), [1, 2]);
+    assert_eq!(listed(&github), [format!("{url}  {link}")]);
+
+    // A second open of the same source shows the same server.
+    assert_eq!(opened(&github.run(&[&["open", "github.com/o/shop/pull/1"][..], &idle].concat())), url);
+    assert_eq!(listed(&github).len(), 1);
+
+    // A source that does not start: the error of the server, and no entry.
+    let missing = github.run(&[&["open", "o/shop@nope"][..], &idle].concat());
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("GitHub has no branch nope"), "{missing:?}");
+    assert_eq!(listed(&github).len(), 1);
+
+    // A folder of the user: a server of its own, listed with its path.
+    let work = github.work.to_str().expect("UTF-8");
+    let local = opened(&github.run(&[&["open", work][..], &idle].concat()));
+    assert_ne!(local, url);
+    let all = listed(&github);
+    let canonical = std::fs::canonicalize(&github.work).expect("the folder");
+    assert!(all.contains(&format!("{local}  {}", canonical.display())), "{all:?}");
+
+    for source in [link, work] {
+        assert!(github.run(&["stop", source]).status.success());
+    }
+    assert_eq!(listed(&github), Vec::<String>::new(), "a stopped server leaves the list");
+}
+
+#[test]
+fn opens_at_the_same_time_start_one_server_and_ls_drops_a_killed_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let github = GitHub::new();
+    let work = github.work.to_str().expect("UTF-8").to_string();
+    let link = "https://github.com/o/shop/pull/1".to_string();
+    let open = |source: &str| opened(&github.run(&["open", source, "--no-open", "--idle-ms", "60000"]));
+    // Two opens of each source at the same time: one server each, and both opens print its address.
+    let urls: Vec<String> = std::thread::scope(|scope| {
+        let threads: Vec<_> =
+            [&work, &work, &link, &link].into_iter().map(|source| scope.spawn(move || open(source))).collect();
+        threads.into_iter().map(|t| t.join().expect("no panic")).collect()
+    });
+    assert_eq!(urls[0], urls[1], "two opens of a folder show one server");
+    assert_eq!(urls[2], urls[3], "two opens of a link show one server");
+    assert_eq!(listed(&github).len(), 2, "{:?}", listed(&github));
+
+    // The state of the user is private: folders 0700, files 0600.
+    let state = github.root.path().join("cache.state");
+    let mode = |path: &Path| std::fs::metadata(path).expect("the path").permissions().mode() & 0o777;
+    for dir in ["servers", "logs"] {
+        assert_eq!(mode(&state.join(dir)), 0o700, "{dir}");
+        for file in std::fs::read_dir(state.join(dir)).expect("the folder").flatten() {
+            assert_eq!(mode(&file.path()), 0o600, "{}", file.path().display());
+        }
+    }
+
+    // A server killed with no time to clean up: `ls` drops its entry, and keeps the other.
+    let entries: Vec<Value> = std::fs::read_dir(state.join("servers"))
+        .expect("the list")
+        .flatten()
+        .map(|f| serde_json::from_slice(&std::fs::read(f.path()).expect("an entry")).expect("JSON"))
+        .collect();
+    let killed = entries.iter().find(|e| e["source"] == link).expect("the entry of the link");
+    let pid = killed["pid"].as_u64().expect("a process").to_string();
+    assert!(Command::new("kill").args(["-9", &pid]).status().expect("kill runs").success());
+    until("the process is gone", || {
+        (!Command::new("kill").args(["-0", &pid]).status().expect("kill runs").success()).then_some(())
+    });
+    let left = listed(&github);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(!left[0].contains(&link), "{left:?}");
+    assert!(!state.join(format!("servers/{pid}.json")).exists(), "the entry of the killed server is removed");
+    assert!(github.run(&["stop", &work]).status.success());
 }

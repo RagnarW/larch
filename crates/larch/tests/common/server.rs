@@ -20,10 +20,14 @@ impl Drop for Server {
     }
 }
 
-/// The binary, with the cache in `cache` and no git config of the user.
+/// The binary, with the cache in `cache`, the list of servers in `cache-state`, and no git config of the user.
 pub fn larch(cache: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_larch"));
-    command.env("LARCH_CACHE", cache).env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
+    command
+        .env("LARCH_CACHE", cache)
+        .env("LARCH_STATE", cache.with_extension("state"))
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1");
     command
 }
 

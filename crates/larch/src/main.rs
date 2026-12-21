@@ -8,6 +8,7 @@ mod history;
 mod index;
 mod live;
 mod live_server;
+mod lock;
 mod proposals;
 mod repo_file;
 mod serve;
@@ -174,6 +175,21 @@ enum Command {
         #[arg(long, default_value = ".")]
         repo: PathBuf,
     },
+    /// Show a source in the browser: the page of its running server, or a new server in the background. A source is a
+    /// path to a working tree, or a link (as for `serve`). Prints the address. For an agent that shows the user a pull
+    /// request, a branch or a folder. A server that `open` starts stops when no page has been open for 30 minutes.
+    Open {
+        /// The source. Default: the working tree that holds the current folder.
+        source: Option<String>,
+        /// Only print the address.
+        #[arg(long)]
+        no_open: bool,
+        /// The idle time of a new server, in milliseconds (for tests).
+        #[arg(long, hide = true)]
+        idle_ms: Option<u64>,
+    },
+    /// List the larch servers that run: the address and the source of each.
+    Ls,
     /// Stop the server of a source: a path to a working tree, or a link (as for `serve`). Exits 0 also when none runs.
     Stop {
         /// The source. Default: the working tree that holds the current folder.
@@ -245,6 +261,7 @@ fn main() -> ExitCode {
                 interval: Duration::from_secs(interval),
                 tick: Duration::from_millis(tick_ms),
                 idle: idle_ms.map(Duration::from_millis),
+                source: None,
             };
             let source = match source {
                 Some(input) => source::parse(&input),
@@ -271,6 +288,22 @@ fn main() -> ExitCode {
                 .and_then(|top| with_cache(|cache| Ok(proposals::run(&top, &name, &command, &rest, &args, cache))))
         }
         Command::Snapshot { repo } => working_tree(repo).and_then(|top| snapshot_now(&top)),
+        Command::Open { source, no_open, idle_ms } => {
+            let idle = idle_ms.map_or(IDLE, Duration::from_millis);
+            open(source.as_deref().unwrap_or("."), !no_open, idle).map(|()| ExitCode::SUCCESS)
+        }
+        Command::Ls => {
+            for server in server_file::list() {
+                // A folder name can hold control characters: shown escaped, so it cannot drive the terminal.
+                let source = server.source.as_deref().unwrap_or(&server.repo);
+                let source: String = source
+                    .chars()
+                    .flat_map(|c| if c.is_control() { c.escape_default().collect() } else { vec![c] })
+                    .collect();
+                println!("{}  {source}", server.url());
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Stop { source } => source::parse(source.as_deref().unwrap_or("."))
             .and_then(source_dir)
             .and_then(|dir| stop(&dir))
@@ -314,8 +347,13 @@ fn serve_source(
     use clones::Target;
     use source::Source;
     if let Source::Local { path } = source {
-        return live_server::run(&working_tree(home(path)?)?, options, settings);
+        let top = working_tree(home(path)?)?;
+        let larch_dir = git::Git::new(&top).git_dir()?.join("larch");
+        std::fs::create_dir_all(&larch_dir)?;
+        let Some(_lock) = hold_server(&larch_dir.join("server.lock"), &top, settings.open)? else { return Ok(()) };
+        return live_server::run(&top, options, settings);
     }
+    let label = source.to_string();
     // From here on, every git call of this process is for the clone: no config of the user, no attributes.
     git::isolate_process();
     check_git_version()?;
@@ -332,8 +370,10 @@ fn serve_source(
     // A server of a link can run in the background: it stops when no page has been open for a while.
     let mut settings = settings;
     settings.idle = settings.idle.or(Some(IDLE));
-    // A server of this source runs: show it, and leave its working tree as it is.
+    settings.source = Some(label);
+    // A server of this source runs, or starts: show it, and leave its working tree as it is.
     let dir = clones.worktree_dir(&slug, &target)?;
+    let Some(_lock) = hold_server(&clones.serve_lock(&slug, &target)?, &dir, settings.open)? else { return Ok(()) };
     if dir.join(".git").is_file() && live_server::show_running(&dir, settings.open)? {
         return Ok(());
     }
@@ -352,6 +392,32 @@ fn serve_source(
     });
     options.reload = Some(Box::new(move || clones.open(&slug, &target).map(|_| ())));
     live_server::run(&checkout.dir, options, settings)
+}
+
+/// The lock of the server of the working tree `dir`, held while it runs. When another process holds it, that server
+/// runs or starts: wait until it serves, show it, and give None. When it stops before it serves, the lock is free, and
+/// this process takes it.
+fn hold_server(lock: &Path, dir: &Path, open: bool) -> Result<Option<lock::Lock>, Error> {
+    if let Some(held) = lock::Lock::try_take(lock)? {
+        return Ok(Some(held));
+    }
+    let started = std::time::Instant::now();
+    let mut told = false;
+    while started.elapsed() < START_LIMIT {
+        // `.git` is a folder in a clone of the user's, a file in a working tree of the cache.
+        if dir.join(".git").exists() && live_server::show_running(dir, open)? {
+            return Ok(None);
+        }
+        if let Some(held) = lock::Lock::try_take(lock)? {
+            return Ok(Some(held));
+        }
+        if !told {
+            println!("Another larch server of {} is starting: waiting for it …", dir.display());
+            told = true;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Err(format!("the other larch server of {} has not started after {} s", dir.display(), START_LIMIT.as_secs()).into())
 }
 
 /// A server of a link stops when no page has been open for this long.
@@ -375,6 +441,82 @@ fn source_dir(source: source::Source) -> Result<PathBuf, Error> {
             clones.worktree_dir(&slug, &Target::Branch(branch))
         }
     }
+}
+
+/// The longest wait of `open` for a new server: a first clone of a large repository and its first build.
+const START_LIMIT: Duration = Duration::from_secs(20 * 60);
+
+/// Shows a source: the running server, or a new `larch serve` in a session of its own (it runs on when this process
+/// ends), with its output in `logs/` of the state folder. Waits until it serves, then prints the address and opens it
+/// when `browser`.
+fn open(input: &str, browser: bool, idle: Duration) -> Result<(), Error> {
+    let source = source::parse(input)?;
+    // A path goes to the server as an absolute path: the server runs in another folder.
+    let argument = match &source {
+        source::Source::Local { path } => {
+            let top = working_tree(home(path.clone())?)?;
+            top.to_str().ok_or_else(|| format!("a path that is not UTF-8: {}", top.display()))?.to_string()
+        }
+        other => other.to_string(),
+    };
+    let dir = source_dir(source)?;
+    let running = || {
+        dir.join(".git").exists().then(|| server_file::ServerFile::of(&git::Git::new(&dir)).ok()?.running()).flatten()
+    };
+    if let Some(running) = running() {
+        return show(&running.url(), browser);
+    }
+    let (log, output) = server_file::log_file(&argument)?;
+    println!("Starting a larch server for {argument} (output in {}) …", log.display());
+    let mut command = std::process::Command::new(std::env::current_exe()?);
+    command
+        .args(["serve", &argument, "--no-open", "--idle-ms", &idle.as_millis().to_string()])
+        .stdin(std::process::Stdio::null())
+        .stdout(output.try_clone()?)
+        .stderr(output);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: setsid is safe to call in the child after fork: it only makes a new session.
+        unsafe {
+            command.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+    }
+    let mut child = command.spawn()?;
+    let started = std::time::Instant::now();
+    loop {
+        if let Some(running) = running() {
+            return show(&running.url(), browser);
+        }
+        if let Some(status) = child.try_wait()? {
+            // It can have shown a server that another `open` started at the same time, and exited.
+            if let Some(running) = running() {
+                return show(&running.url(), browser);
+            }
+            let text = std::fs::read_to_string(&log).unwrap_or_default();
+            let last: Vec<&str> = text.lines().rev().take(5).collect();
+            let last: Vec<&str> = last.into_iter().rev().collect();
+            return Err(format!("the server did not start ({status}):\n{}", last.join("\n")).into());
+        }
+        if started.elapsed() > START_LIMIT {
+            return Err(
+                format!("the server has not started after {} s; see {}", START_LIMIT.as_secs(), log.display()).into()
+            );
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Prints the address, and opens it in the browser when `browser`.
+fn show(url: &str, browser: bool) -> Result<(), Error> {
+    println!("{url}");
+    if browser {
+        serve::open_browser(url);
+    }
+    Ok(())
 }
 
 /// Stops the server of the working tree `dir` (SIGTERM: it removes its server file), and waits for it to go.

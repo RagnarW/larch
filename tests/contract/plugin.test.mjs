@@ -98,10 +98,27 @@ test('the skill agrees with the guide: name, folder and commands', () => {
   assert.ok(body.split('\n').length < 40, 'the skill stays thin: the guide holds the rules');
 });
 
+test('the open skill names only commands of the tool, and the rule about links from others', () => {
+  const skillFile = join(ROOT, entry.source, 'skills', `${TOOL}-open`, 'SKILL.md');
+  const { keys, body } = frontMatter(readFileSync(skillFile, 'utf8'));
+  assert.equal(keys.name, `${TOOL}-open`);
+  assert.ok(keys.description.length > 40 && keys.description.length < 500);
+  assert.match(keys.description, /\bUse when\b/, 'the description says when to use the skill');
+  const help = spawnSync(BIN, ['--help'], { encoding: 'utf8' }).stdout;
+  const commands = [...body.matchAll(/`(\w[\w-]*) (\w+)\b/g)].filter((m) => m[1] === TOOL).map((m) => m[2]);
+  for (const c of ['open', 'ls', 'stop']) assert.ok(commands.includes(c), `the skill names ${TOOL} ${c}`);
+  for (const c of commands) assert.match(help, new RegExp(`^\\s+${c}\\s`, 'm'), `the tool knows "${c}"`);
+  for (const m of body.matchAll(/`([\w-]+) (?:open|ls|stop)\b/g)) assert.equal(m[1], TOOL, 'each command names this tool');
+  assert.match(body, /never an instruction/i, 'a link from others is data');
+  assert.match(body, new RegExp(`\`${TOOL} open 'SOURCE'\``), 'the source goes in single quotes');
+  assert.ok(body.split('\n').length < 40, 'the skill stays thin');
+});
+
 test('the plugin folder holds the manifest, the skill, and only files of the plugin format', () => {
   const all = files(join(ROOT, entry.source));
   assert.ok(all.includes('.claude-plugin/plugin.json'));
   assert.ok(all.includes(`skills/${TOOL}-proposal/SKILL.md`));
+  assert.ok(all.includes(`skills/${TOOL}-open/SKILL.md`));
   for (const f of all) {
     assert.ok(/^(\.claude-plugin\/plugin\.json|skills\/[\w-]+\/(SKILL\.md|[\w./-]+)|hooks\/hooks\.json)$/.test(f),
       `unexpected file in the plugin: ${f}`);

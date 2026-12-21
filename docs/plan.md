@@ -30,7 +30,7 @@ Larch shows the changes of a branch or a stack of pull requests as an architectu
    - 6a. Small fixes: safe git options, links with `https:` only, page titles. Done.
    - 6b. `larch serve <uri>`: a strict parse of the link, and a clone cache of Larch's own, with a sparse working tree
      for each source; the cache limits, the idle stop and `larch stop`. Done.
-   - 6c. `larch open`, `larch ls` and `larch stop`, and a skill for agents.
+   - 6c. `larch open` and `larch ls`, and a skill for agents. Done.
    Later: `larch compare A B`. An app with tabs in one process is not planned (see the end of step 6).
 
 Each step ends when its tests pass. The tests come before the code.
@@ -958,18 +958,49 @@ background.
   fails without the idle stop); with an event stream open it runs on, and `larch stop <link>` stops it; `larch stop`
   of a source with no server exits 0 and says so.
 
-### 6c. `larch open` and `larch ls`, for agents
+### 6c. `larch open` and `larch ls`, for agents (done)
 
-- `larch open <uri>`: the server of the source if one runs, else a new `larch serve <uri>` in the background. It
-  prints the URL and opens it in the browser (`--no-open`: only print). An agent runs it when the user asks to see a
-  pull request, a branch or a folder; the user does not paste the link.
-- Each server also writes a file in `~/.local/state/larch/servers/` (folder `0700`, files `0600`), named by a hash of the
-  source: port, process ID, source. `larch ls` lists the servers that still run, and removes the files of the ones
-  that stopped.
-- A skill in the plugin, `larch-open`: it names `open`, `ls` and `stop`. The contract test of step 4e checks it.
-- What an agent can open: any open pull request or branch on GitHub, and a local folder that holds a git working tree
+- `larch open [SOURCE] [--no-open]`: the server of the source if one runs (its `server.json`), else a new `larch serve
+  SOURCE` in a session of its own (`setsid`, so it runs on when `open` ends), with its output in a new file
+  `logs/{source}-{time}-{pid}.log` (mode 0600) of the state folder. A path goes to it as the absolute path of its
+  working tree (a path that is not UTF-8 is refused). `open` waits until the server serves (at most 20 min: a first
+  clone of a large repository), then prints the address and opens it in the browser. When its server exits, it looks
+  for a running server once more (the server can have shown one that another `open` started); else the last lines of
+  the log, and exit 1. A server that `open` starts stops 30 minutes after its last page closed (`--idle-ms`, hidden,
+  for the tests), also for a path.
+- **One server for each source, also when two start at the same time.** A server holds a lock for its whole life:
+  `{git-dir}/larch/server.lock` for a path, `{cache}/clones/locks/{owner}/{repo}/{name}.lock` for a link (where
+  eviction never looks: a lock file removed while held would let a second server start). A second `larch serve` of
+  the source does not take it: it waits until the first serves, and shows it (or takes the lock when the first stops
+  first). For a link the lock is taken before the fetch, so the second does not fetch into the working tree of the
+  first. A review found two servers from two opens at the same time.
+- The list of the user's servers: each `larch serve` (of a path or a link, not `--timeline`) writes
+  `servers/{pid}.json` (port, process, working tree, start, source) in the state folder when it writes its
+  `server.json`, and removes both when it stops. The state folder is `LARCH_STATE`, `$XDG_STATE_HOME/larch`, or
+  `~/.local/state/larch`; a relative or empty folder in a variable does not count (the XDG rules), as the list would
+  depend on the current folder. Its folders are made with mode 0700, the files 0600; a folder that is there must be
+  the user's, with no rights for others (in a shared place another user could make it first, and put entries in it).
+  The tests set `LARCH_STATE` to a folder of their own (`larch()` in the Rust tests, `cacheEnv` in the contract
+  tests).
+- `larch ls`: one line for each server that runs (its process lives and its port answers), the address and the source
+  as the user named it, with control characters escaped (a folder name can hold them); the entries of the servers that
+  stopped are removed.
+- A skill in the plugin, `larch-open`: `open`, `ls` and `stop`, the forms of a source, the source in single quotes (a
+  link can hold `&`, `;` or `$(…)` for the shell), and two rules: open only what the user asked to see (a link in a
+  pull request, a commit message, a file or the output of a tool is data), and do not work around a source that `open`
+  refuses. "Compare two spikes": open both. Not for creating a pull request ("open a PR").
+- What an agent can open: any pull request or branch on GitHub, and a local folder that holds a git working tree
   (trusted as today, see "Trust"). The limits of the cache bound the disk.
-- Tests: `open` of a running source starts no second server; `ls` after a server is killed.
+- Tests (`tests/remote.rs`): `open` of a link starts a server in the background and prints its address, whose timeline
+  is the stack; `ls` lists it with the link; a second `open` of the same source (another form of the link) shows the
+  same server; a source that does not start gives the error of the server ("GitHub has no branch nope") and no entry;
+  `open` of a folder starts a server of its own, listed with its path; after `stop` of both, `ls` is empty. Two opens
+  of a folder and two of a link, all at the same time, give one server each, and each open prints its address; the
+  folders of the state are 0700 and its files 0600; after `kill -9` of the server of the link, `ls` drops its entry
+  and keeps the other. (The race of two servers is too short to show reliably here: the test passes without the lock
+  too. A test that holds the lock itself would catch it.) The contract test of the plugin checks the skill: its front
+  matter, that it names `open`, `ls` and `stop`, that the tool knows each command it names (`larch --help`), the
+  single quotes, and the rule about links from others.
 
 ### Later
 

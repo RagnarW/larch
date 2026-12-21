@@ -6,6 +6,7 @@
 //! {cache}/clones/repos/{owner}/{repo}.lock       taken while a clone is made, fetched or checked out
 //! {cache}/clones/worktrees/{owner}/{repo}/pr-N   one working tree for each source, with only `.larch/` checked out
 //! {cache}/clones/worktrees/{owner}/{repo}/branch-{short}-{hash}
+//! {cache}/clones/locks/{owner}/{repo}/pr-N.lock  held by the server of a source while it runs
 //! ```
 //!
 //! `{cache}` is `LARCH_CACHE`, or `~/.cache/larch`. Names are in lower case, as GitHub ignores case. The cache keeps at
@@ -17,6 +18,7 @@
 //! commit.
 
 use crate::git::{git_plain, isolate, test_github};
+use crate::lock::Lock;
 use crate::source::{RefName, Slug};
 use larch_core::Error;
 use std::path::{Path, PathBuf};
@@ -414,6 +416,18 @@ impl Clones {
         Ok(())
     }
 
+    /// The file of the lock that the server of a source holds while it runs: `locks/{owner}/{repo}/{name}.lock`, where
+    /// eviction never looks (a lock file removed while held would let a second server start). A second `larch serve`
+    /// of the source waits for the first, and shows it.
+    pub fn serve_lock(&self, slug: &Slug, target: &Target) -> Result<PathBuf, Error> {
+        let (owner, repo) = Self::parts(slug);
+        let dir = self.worktree_dir(slug, target)?;
+        let name = dir.file_name().expect("a working tree has a name").to_string_lossy().into_owned();
+        let locks = self.root.join("locks").join(owner).join(repo);
+        self.make_dir(&locks)?;
+        Ok(locks.join(format!("{name}.lock")))
+    }
+
     /// The lock of a repository, held until the guard drops. Two `larch serve` of one repository at the same time make,
     /// fetch and check out one after the other.
     fn lock(&self, slug: &Slug) -> Result<Lock, Error> {
@@ -493,31 +507,6 @@ fn create_private(dir: &Path) -> Result<(), Error> {
             }
         }
         Err(e) => Err(e.into()),
-    }
-}
-
-/// An exclusive `flock` on a file, released when it drops (or when the process ends).
-struct Lock(#[allow(dead_code)] std::fs::File);
-
-impl Lock {
-    fn take(path: &Path) -> Result<Lock, Error> {
-        let mut options = std::fs::OpenOptions::new();
-        options.create(true).truncate(false).write(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.custom_flags(libc::O_NOFOLLOW).mode(0o600);
-        }
-        let file = options.open(path).map_err(|e| format!("cannot open the lock {}: {e}", path.display()))?;
-        #[cfg(unix)]
-        {
-            use std::os::fd::AsRawFd;
-            // SAFETY: the descriptor belongs to `file`, which lives as long as the lock.
-            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
-                return Err(format!("cannot lock {}: {}", path.display(), std::io::Error::last_os_error()).into());
-            }
-        }
-        Ok(Lock(file))
     }
 }
 
