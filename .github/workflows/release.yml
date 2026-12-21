@@ -27,6 +27,7 @@ jobs:
           if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$cargo" ]; then
             echo "the tag $GITHUB_REF_NAME is not v$cargo"; exit 1
           fi
+          grep -qx "## $cargo" CHANGELOG.md || { echo "CHANGELOG.md has no section ## $cargo"; exit 1; }
 
   check:
     needs: version
@@ -85,13 +86,28 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            CHANGELOG.md
+            Cargo.toml
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: dist
           merge-multiple: true
       - run: ls -l dist && cd dist && shasum -a 256 -c *.sha256
+      # The notes are the section of the version in CHANGELOG.md, from its heading to the next one (a repository with
+      # no pull requests gives no notes to --generate-notes).
+      - name: The notes of the release
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          awk -v h="## $version" '$0 == h {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
+          [ -s notes.md ] || { echo "CHANGELOG.md has no notes for $version"; exit 1; }
+          cat notes.md
       - name: Make the release
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes-file notes.md

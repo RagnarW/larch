@@ -77,6 +77,13 @@ test('the plugin version is the version of the tool', () => {
   assert.equal(manifest.version, v.replace(/-SNAPSHOT$/, ''));
 });
 
+test('the changelog has the notes of the version of the tool, which the release takes', () => {
+  const text = readFileSync(join(ROOT, 'CHANGELOG.md'), 'utf8').replace(/\r\n/g, '\n');
+  const section = text.split(/^## /m).find((s) => s.startsWith(`${manifest.version}\n`));
+  assert.ok(section, `CHANGELOG.md has a section "## ${manifest.version}"`);
+  assert.ok(section.split('\n').slice(1).join('\n').trim().length > 40, 'the section has notes');
+});
+
 test('the guide is for this tool and names the folder of its proposals', () => {
   assert.ok(guide.includes(`${TOOL} proposal save --file F`), 'the guide names the tool');
   assert.match(guide, /`\.[\w-]+\/proposals\/|<repo>\/\.[\w-]+\/proposals\//);

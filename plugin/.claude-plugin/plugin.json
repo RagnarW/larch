@@ -1,5 +1,5 @@
 {
   "name": "larch",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Plan an architecture change as a Larch proposal, and keep the plan and the code in step. Needs the larch binary on the PATH."
 }
