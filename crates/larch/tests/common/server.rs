@@ -31,7 +31,7 @@ pub fn larch(cache: &Path) -> Command {
     command
 }
 
-/// Starts a `serve` command and reads the port from the address that it prints.
+/// Starts a `serve` command, reads the port from the address that it prints, and waits for the first build.
 pub fn serve(mut command: Command) -> Server {
     let mut child = command.stdout(Stdio::piped()).spawn().expect("larch starts");
     let mut lines = BufReader::new(child.stdout.take().expect("stdout is piped")).lines();
@@ -43,7 +43,16 @@ pub fn serve(mut command: Command) -> Server {
     };
     // Keep reading, so that the server never waits on a full pipe.
     std::thread::spawn(move || lines.for_each(drop));
-    Server { child, port }
+    let mut server = Server { child, port };
+    // The server answers during its first build: wait until it is done, or the process ends (a failed build).
+    until("the first build", || {
+        if server.child.try_wait().expect("the process").is_some() {
+            return Some(());
+        }
+        let (status, _, body) = request(port, "GET", "/api/status", "localhost", "");
+        (status == 200 && serde_json::from_str::<Value>(&body).is_ok_and(|s| s.get("building").is_none())).then_some(())
+    });
+    server
 }
 
 /// Sends a request and returns the status, the headers (lower case) and the body.

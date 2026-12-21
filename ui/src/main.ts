@@ -10,6 +10,7 @@ import { createMap, edgeCountText, nameOf } from './render';
 import type { Picked } from './render';
 import { describeClass, describeShort, summaryText } from './describe';
 import { esc, httpsUrl, linkify, pageTitle } from './html';
+import { buildView, type Building } from './progress';
 import { currentPath, drawFlow, markTexts, stepViews, touchedFlows } from './flow';
 import type { StepView } from './flow';
 import { merge, shareContext, union } from './split';
@@ -1098,6 +1099,13 @@ function syncToggles() {
 
 async function load(keep: boolean) {
   const response = await fetch('/api/timeline', { cache: 'no-store' });
+  // The first build of the server runs: show its steps, and load when it is done.
+  if (response.status === 503) {
+    startWaiting();
+    return;
+  }
+  stopWaiting();
+  document.querySelector('.loading-card')!.setAttribute('aria-busy', 'false');
   const next: Data = await response.json();
   next.flows ??= []; // a timeline from before the flows section
   if (state.proposal) {
@@ -1114,6 +1122,7 @@ async function load(keep: boolean) {
   // Follow the end: a view at the last step moves to the new last step when steps are added.
   const atEnd = !!data && state.pos === lastPos();
   data = next;
+  if (first) runKeyScript();
   const prs = next.prs;
   const remote = prs.filter(p => p.kind === 'pr');
   const branch = next.sync?.branch ?? 'HEAD';
@@ -1140,7 +1149,110 @@ async function load(keep: boolean) {
   prefetchPlan();
 }
 
-interface Status { autoRefresh: boolean; stale: boolean; indexing: boolean; lastCheck: string; problem?: string; sync?: Sync; ui?: string }
+interface Status {
+  autoRefresh: boolean; stale: boolean; indexing: boolean; lastCheck: string; problem?: string; sync?: Sync; ui?: string;
+  source?: string; building?: Building; failed?: string;
+}
+
+// ---------------------------------------------------------------- the first build
+
+/** The timer of the next look at the first build; undefined when the page does not wait. */
+let waiting: number | undefined;
+/** Counts the waits: a look that started in an earlier one (its answer came after the data) does nothing. */
+let waitRound = 0;
+
+function startWaiting() {
+  if (!document.body.classList.contains('waiting')) {
+    // A new wait (also after a restart of the server): the card as new, not the end of the one before.
+    document.body.classList.add('waiting');
+    $('loading').hidden = false;
+    $('loading-title').textContent = 'Building the map';
+    document.querySelector('.loading-card')!.classList.remove('failed');
+    $('loading-error').hidden = true;
+    $('loading-steps').replaceChildren();
+    document.querySelector('.loading-card')!.setAttribute('aria-busy', 'true');
+    waitRound++;
+  }
+  if (waiting === undefined) void pollBuild(waitRound);
+}
+
+function stopWaiting() {
+  window.clearTimeout(waiting);
+  waiting = undefined;
+  waitRound++;
+  document.body.classList.remove('waiting');
+  $('loading').hidden = true;
+}
+
+/** Looks at the first build twice a second, until the data is there, the build failed, or the server went. */
+async function pollBuild(round: number) {
+  waiting = -1; // a look runs
+  let s: Status;
+  try {
+    s = await (await fetch('/api/status', { cache: 'no-store' })).json();
+  } catch {
+    if (round !== waitRound) return;
+    return renderBuildEnd('The server stopped', 'Start it again to see the map.');
+  }
+  if (round !== waitRound) return;
+  if (s.source) {
+    $('loading-source').textContent = s.source;
+    document.title = pageTitle(s.source);
+  }
+  if (s.failed) {
+    // The steps up to the one that failed: the last look can be from before it.
+    if (s.building) renderBuilding(s.building);
+    return renderBuildEnd('The map could not be built', s.failed);
+  }
+  if (!s.building) {
+    waiting = undefined;
+    void load(false);
+    return;
+  }
+  renderBuilding(s.building);
+  waiting = window.setTimeout(() => void pollBuild(round), 500);
+}
+
+/** Draws the steps. A step that is there already keeps its element, so its spinner and dots run on. */
+function renderBuilding(b: Building) {
+  const view = buildView(b);
+  const list = $('loading-steps');
+  while (list.children.length > view.steps.length) list.lastElementChild!.remove();
+  view.steps.forEach((step, i) => {
+    let li = list.children[i] as HTMLLIElement | undefined;
+    if (!li) {
+      li = document.createElement('li');
+      li.append(document.createElement('span'), document.createElement('span'));
+      (li.lastElementChild as HTMLElement).className = 'count';
+      li.lastElementChild!.setAttribute('aria-hidden', 'true');
+      list.append(li);
+    }
+    li.className = step.state;
+    const [text, count] = [li.firstElementChild as HTMLElement, li.lastElementChild as HTMLElement];
+    text.className = step.state === 'active' ? 'dots' : '';
+    if (text.textContent !== step.text) text.textContent = step.text;
+    count.textContent = step.count ?? '';
+  });
+  // A screen reader hears a step when it starts, not each count.
+  const now = view.steps[view.steps.length - 1].text;
+  if ($('loading-announce').textContent !== now) $('loading-announce').textContent = now;
+  const bar = $('loading-bar');
+  bar.classList.toggle('indeterminate', view.fraction === undefined);
+  (bar.firstElementChild as HTMLElement).style.width = view.fraction === undefined ? '' : `${Math.round(view.fraction * 100)}%`;
+  $('loading-time').textContent = view.time;
+}
+
+/** The build ended with no data: the step that ran is marked, and the reason shown. The page does not look again. */
+function renderBuildEnd(title: string, reason: string) {
+  waiting = undefined;
+  document.querySelector('.loading-card')!.setAttribute('aria-busy', 'false');
+  $('loading-title').textContent = title;
+  document.querySelector('.loading-card')!.classList.add('failed');
+  document.querySelector('#loading-steps li.active')?.classList.replace('active', 'failed');
+  const error = $('loading-error');
+  error.textContent = reason;
+  error.hidden = false;
+}
 
 /** The main script of this page (index-HASH.js); undefined in the Vite dev server. */
 const ownBuild = document.querySelector<HTMLScriptElement>('script[src*="assets/index-"]')?.src.split('/').pop();
@@ -1352,4 +1464,4 @@ async function startLive() {
 setupControls();
 setupTrack();
 void startLive();
-void load(false).then(runKeyScript);
+void load(false);

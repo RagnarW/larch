@@ -124,6 +124,9 @@ enum Command {
         /// Stop when no page has been open for this many milliseconds (for tests; a link stops after 30 minutes).
         #[arg(long, hide = true)]
         idle_ms: Option<u64>,
+        /// Wait this many milliseconds before the first build (for tests of the page that waits for it).
+        #[arg(long, hide = true)]
+        start_delay_ms: Option<u64>,
         /// How often HEAD and the working tree are checked, in milliseconds (for tests).
         #[arg(long, hide = true, default_value_t = 500, value_parser = clap::value_parser!(u64).range(1..))]
         tick_ms: u64,
@@ -249,12 +252,22 @@ fn main() -> ExitCode {
             quiet_ms,
             tick_ms,
             idle_ms,
+            start_delay_ms,
             no_local,
             no_open,
             proposals,
         } => {
             let quiet = quiet_ms.map_or(Duration::from_secs(quiet), Duration::from_millis);
-            let options = live::Options { pr, base, local: !no_local, quiet, proposals, remote: None, reload: None };
+            let options = live::Options {
+                pr,
+                base,
+                local: !no_local,
+                quiet,
+                proposals,
+                remote: None,
+                reload: None,
+                progress: Default::default(),
+            };
             let settings = live_server::Settings {
                 port,
                 open: !no_open,
@@ -262,6 +275,7 @@ fn main() -> ExitCode {
                 tick: Duration::from_millis(tick_ms),
                 idle: idle_ms.map(Duration::from_millis),
                 source: None,
+                start_delay: start_delay_ms.map(Duration::from_millis),
             };
             let source = match source {
                 Some(input) => source::parse(&input),
@@ -294,20 +308,11 @@ fn main() -> ExitCode {
         }
         Command::Ls => {
             for server in server_file::list() {
-                // A folder name can hold control characters: shown escaped, so it cannot drive the terminal.
-                let source = server.source.as_deref().unwrap_or(&server.repo);
-                let source: String = source
-                    .chars()
-                    .flat_map(|c| if c.is_control() { c.escape_default().collect() } else { vec![c] })
-                    .collect();
-                println!("{}  {source}", server.url());
+                println!("{}  {}", server.url(), label(&server));
             }
             Ok(ExitCode::SUCCESS)
         }
-        Command::Stop { source } => source::parse(source.as_deref().unwrap_or("."))
-            .and_then(source_dir)
-            .and_then(|dir| stop(&dir))
-            .map(|()| ExitCode::SUCCESS),
+        Command::Stop { source } => stop_source(source.as_deref().unwrap_or(".")),
     };
     match result {
         Ok(code) => code,
@@ -443,7 +448,7 @@ fn source_dir(source: source::Source) -> Result<PathBuf, Error> {
     }
 }
 
-/// The longest wait of `open` for a new server: a first clone of a large repository and its first build.
+/// The longest wait of `open` for a new server to answer: a first clone of a large repository.
 const START_LIMIT: Duration = Duration::from_secs(20 * 60);
 
 /// Shows a source: the running server, or a new `larch serve` in a session of its own (it runs on when this process
@@ -464,10 +469,10 @@ fn open(input: &str, browser: bool, idle: Duration) -> Result<(), Error> {
         dir.join(".git").exists().then(|| server_file::ServerFile::of(&git::Git::new(&dir)).ok()?.running()).flatten()
     };
     if let Some(running) = running() {
-        return show(&running.url(), browser);
+        return show(&running.url(), browser, &argument);
     }
     let (log, output) = server_file::log_file(&argument)?;
-    println!("Starting a larch server for {argument} (output in {}) …", log.display());
+    println!("Starting a larch server for {} (output in {}) …", escaped(&argument), log.display());
     let mut command = std::process::Command::new(std::env::current_exe()?);
     command
         .args(["serve", &argument, "--no-open", "--idle-ms", &idle.as_millis().to_string()])
@@ -489,12 +494,12 @@ fn open(input: &str, browser: bool, idle: Duration) -> Result<(), Error> {
     let started = std::time::Instant::now();
     loop {
         if let Some(running) = running() {
-            return show(&running.url(), browser);
+            return show(&running.url(), browser, &argument);
         }
         if let Some(status) = child.try_wait()? {
             // It can have shown a server that another `open` started at the same time, and exited.
             if let Some(running) = running() {
-                return show(&running.url(), browser);
+                return show(&running.url(), browser, &argument);
             }
             let text = std::fs::read_to_string(&log).unwrap_or_default();
             let last: Vec<&str> = text.lines().rev().take(5).collect();
@@ -510,13 +515,83 @@ fn open(input: &str, browser: bool, idle: Duration) -> Result<(), Error> {
     }
 }
 
-/// Prints the address, and opens it in the browser when `browser`.
-fn show(url: &str, browser: bool) -> Result<(), Error> {
+/// Prints how to stop the server, then its address (the last line: an agent reads it), and opens it in the browser
+/// when `browser`.
+fn show(url: &str, browser: bool, source: &str) -> Result<(), Error> {
+    println!("Stop it with: {}", stop_command(source, url));
     println!("{url}");
     if browser {
         serve::open_browser(url);
     }
     Ok(())
+}
+
+/// `s` in single quotes for a shell: a `'` in it ends the quotes, is escaped, and starts them again.
+fn quoted(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// Stops the server of a source: a path, a link, or the address of its page (`http://127.0.0.1:PORT/…`, from the list
+/// of the user's servers). When no server runs for it, says so and lists the servers that run.
+///
+/// A source that is no source (no argument in a folder that is no working tree, as the terminal where `open` ran
+/// often is): the error, then the servers that run, and exit 1.
+fn stop_source(input: &str) -> Result<ExitCode, Error> {
+    let page = ["http://127.0.0.1:", "http://localhost:"].iter().find_map(|start| input.strip_prefix(start));
+    if let Some(rest) = page {
+        let port: Option<u16> = rest.split(['/', '#', '?']).next().and_then(|p| p.parse().ok());
+        let running = server_file::list().into_iter().find(|s| Some(s.port) == port);
+        match running {
+            Some(server) => stop(Path::new(&server.repo))?,
+            None => no_server(input),
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    match source::parse(input).and_then(source_dir) {
+        Ok(dir) => stop(&dir).map(|()| ExitCode::SUCCESS),
+        Err(e) => {
+            eprintln!("larch: {e}");
+            list_running();
+            Ok(ExitCode::FAILURE)
+        }
+    }
+}
+
+/// `s` with control characters escaped: a folder name can hold them, and they must not drive the terminal.
+fn escaped(s: &str) -> String {
+    s.chars().flat_map(|c| if c.is_control() { c.escape_default().collect() } else { vec![c] }).collect()
+}
+
+/// The source of a server as its user named it, escaped.
+fn label(server: &server_file::Entry) -> String {
+    escaped(server.source.as_deref().unwrap_or(&server.repo))
+}
+
+/// The command that stops the server of `source` at `url`. A source with a control character (a folder name can hold
+/// one) is not printed: its escaped form would name another folder, so the command names the address of the page.
+fn stop_command(source: &str, url: &str) -> String {
+    match source.chars().any(char::is_control) {
+        true => format!("larch stop {url}"),
+        false => format!("larch stop {}", quoted(source)),
+    }
+}
+
+/// Says that no server runs for `what`, and lists the servers that run, with the command that stops each.
+fn no_server(what: &str) {
+    println!("No larch server runs for {}.", escaped(what));
+    list_running();
+}
+
+/// The servers that run, each with the command that stops it.
+fn list_running() {
+    let running = server_file::list();
+    if !running.is_empty() {
+        println!("These run:");
+        for server in running {
+            let source = server.source.as_deref().unwrap_or(&server.repo);
+            println!("  {}  {}", server.url(), stop_command(source, &server.url()));
+        }
+    }
 }
 
 /// Stops the server of the working tree `dir` (SIGTERM: it removes its server file), and waits for it to go.
@@ -526,7 +601,7 @@ fn stop(dir: &Path) -> Result<(), Error> {
         false => None,
     };
     let Some((running, dir)) = running else {
-        println!("No larch server runs for {}", dir.display());
+        no_server(&dir.display().to_string());
         return Ok(());
     };
     // The process and the port of a server file can both be reused after a server was killed: signal the process only
@@ -665,4 +740,31 @@ fn changes(repo: &std::path::Path, from: &str, to: &str) -> Result<ExitCode, Err
     };
     println!("{}", serde_json::to_string_pretty(&out)?);
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A source in the stop command that `open` prints goes to a shell: a `'` in a path must not end the quotes.
+    #[test]
+    fn a_source_is_quoted_for_a_shell() {
+        assert_eq!(quoted("https://github.com/o/r/pull/1"), "'https://github.com/o/r/pull/1'");
+        assert_eq!(quoted("/Users/me/it's here"), r"'/Users/me/it'\''s here'");
+        let shell = std::process::Command::new("sh")
+            .args(["-c", &format!("printf %s {}", quoted("a'b $(x) ;c"))])
+            .output()
+            .expect("sh runs");
+        assert_eq!(String::from_utf8_lossy(&shell.stdout), "a'b $(x) ;c");
+    }
+
+    /// A source with a control character is not printed in a command: its escaped form would name another folder.
+    #[test]
+    fn a_stop_command_names_the_page_when_the_source_has_a_control_character() {
+        let url = "http://127.0.0.1:5000/";
+        assert_eq!(stop_command("o/r@main", url), "larch stop 'o/r@main'");
+        assert_eq!(stop_command("/tmp/a\nb", url), "larch stop http://127.0.0.1:5000/");
+        assert_eq!(stop_command("/tmp/a\u{1b}[31mb", url), "larch stop http://127.0.0.1:5000/");
+        assert_eq!(escaped("a\u{1b}[31mb\n"), "a\\u{1b}[31mb\\n");
+    }
 }

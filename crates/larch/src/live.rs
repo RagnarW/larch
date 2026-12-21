@@ -14,11 +14,13 @@ use crate::github;
 use crate::history::GitHistory;
 use crate::index::fetch_missing;
 use crate::worktree::WorkTree;
+use larch_core::progress::Progress;
 use larch_core::timeline::{self, Data, Pr, Sync, TailPos, Timeline};
 use larch_core::{Cache, Error, Snapshot};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// More local commits than this means the wrong base branch: the timeline would take minutes to build.
@@ -47,6 +49,8 @@ pub struct Options {
     pub remote: Option<RemoteSource>,
     /// For a clone of the cache: fetches, and checks out the new head, before each build but the first.
     pub reload: Option<Box<dyn FnMut() -> Result<(), Error> + Send>>,
+    /// Where a build reports its steps, for a page that waits for the first build.
+    pub progress: Arc<Progress>,
 }
 
 /// What a working tree of the clone cache shows. A pull request is `Options::pr` as well.
@@ -120,8 +124,10 @@ impl<'a> Live<'a> {
             repo.file_name().map_or_else(|| repo.display().to_string(), |n| n.to_string_lossy().into_owned())
         });
         let work = WorkTree::new(Git::new(repo), git.git_dir()?.join("larch").join("worktree"), options.quiet);
+        let mut history = GitHistory::new(Git::new(repo), cache);
+        history.analyser.progress = options.progress.clone();
         Ok(Live {
-            history: GitHistory::new(Git::new(repo), cache),
+            history,
             git,
             slug,
             name,
@@ -204,6 +210,13 @@ impl<'a> Live<'a> {
         let started = Instant::now();
         let head = self.git.head()?;
         let mut warnings = Vec::new();
+        let progress = self.options.progress.clone();
+        progress.restart();
+        progress.begin(match (self.options.pr, branch) {
+            (Some(n), _) => format!("Finding the stack of pull request #{n} on GitHub"),
+            (None, Some(b)) => format!("Looking for a pull request of {b} on GitHub"),
+            (None, None) => "Looking at HEAD".to_string(),
+        });
         let start = match (self.options.pr, &self.slug, branch) {
             (Some(n), _, _) => Some(n),
             (None, Some(slug), Some(b)) => github::open_pr_for_branch(slug, b)?,
@@ -214,11 +227,17 @@ impl<'a> Live<'a> {
             let stops = self.stop_branches(&slug)?;
             let open = github::list_open(&slug, true)?;
             let prs = github::stack(&open, start, &slug, &stops, &mut warnings)?;
+            progress.begin("Fetching the commits of the stack");
             fetch_missing(&self.git, &prs)?;
+            progress.begin("Reading the history");
             let segments = timeline::segments(&mut self.history, &prs[0].base_ref_oid, &prs, &mut warnings)?;
             let (bottom, net_base) = (segments[0].chain_base.clone(), segments[0].base.clone());
             (Some(prs), segments, bottom, net_base, None)
         } else {
+            progress.begin(match &self.options.base {
+                Some(b) => format!("Comparing with {b}"),
+                None => "Finding the base branch".to_string(),
+            });
             let used = match &self.options.base {
                 Some(b) => b.clone(),
                 None => self.nearest_base(&head)?,
@@ -236,6 +255,7 @@ impl<'a> Live<'a> {
             (None, Vec::new(), bottom, net_base, Some(used))
         };
         let timeline = Timeline::remote(&mut self.history, &self.name, &segments, &bottom, &net_base, warnings)?;
+        progress.begin("Building the timeline");
         self.failed = None;
         // A plan on the base of the branch uses its graph.
         self.remember_plan_base(&bottom, timeline.base_graph());
@@ -634,10 +654,22 @@ mod tests {
             proposals: None,
             remote: None,
             reload: None,
+            progress: Default::default(),
         };
         let mut live = Live::new(&repo, &NoCache, options).expect("the live state");
         live.rebuild().expect("the first build");
         (root, repo, live)
+    }
+
+    /// The steps of a build, for the page that waits for the first: a branch with no pull request (no GitHub here),
+    /// compared with its base. A parse this small is no step of its own. Each build starts the list again.
+    #[test]
+    fn a_build_names_its_steps_and_starts_them_again_each_time() {
+        let (_root, _repo, mut live) = setup();
+        let steps = ["Looking for a pull request of feat/a on GitHub", "Comparing with main", "Building the timeline"];
+        assert_eq!(live.options.progress.seen().steps, steps);
+        live.rebuild().expect("a second build");
+        assert_eq!(live.options.progress.seen().steps, steps);
     }
 
     fn commit(repo: &Path, name: &str) -> String {
@@ -792,6 +824,7 @@ mod tests {
             proposals: None,
             remote: None,
             reload: None,
+            progress: Default::default(),
         };
         let mut live = Live::new(&repo, &NoCache, options).expect("the live state");
         live.rebuild().expect("the first build");

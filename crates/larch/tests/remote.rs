@@ -137,7 +137,13 @@ impl GitHub {
 
     /// The binary with `args`, with this GitHub. A server that `open` starts stops 60 s after its last page.
     fn run(&self, args: &[&str]) -> std::process::Output {
+        self.run_in(&std::env::current_dir().expect("a folder"), args)
+    }
+
+    /// [`GitHub::run`] in the folder `dir`.
+    fn run_in(&self, dir: &Path, args: &[&str]) -> std::process::Output {
         let mut command = larch(&self.root.path().join("cache"));
+        command.current_dir(dir);
         command
             .args(args)
             .env("LARCH_TEST_GITHUB", format!("file://{}/github.com/", self.root.path().display()))
@@ -252,10 +258,10 @@ fn page(port: u16) -> std::net::TcpStream {
     stream
 }
 
-fn exited(server: &mut common::server::Server, within: std::time::Duration) -> Option<std::process::ExitStatus> {
+fn exited(child: &mut std::process::Child, within: std::time::Duration) -> Option<std::process::ExitStatus> {
     let end = std::time::Instant::now() + within;
     while std::time::Instant::now() < end {
-        if let Some(status) = server.child.try_wait().expect("the process") {
+        if let Some(status) = child.try_wait().expect("the process") {
             return Some(status);
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -273,7 +279,7 @@ fn a_server_of_a_link_stops_when_no_page_is_open_and_on_larch_stop() {
     let mut command = github.serve("github.com/o/shop/pull/1");
     command.arg("--idle-ms").arg("1500");
     let mut server = serve(command);
-    let status = exited(&mut server, std::time::Duration::from_secs(20)).expect("it stops when no page is open");
+    let status = exited(&mut server.child, std::time::Duration::from_secs(20)).expect("it stops when no page is open");
     assert!(status.success());
     assert!(!Path::new(&server_file()).exists(), "the server file goes");
 
@@ -282,11 +288,11 @@ fn a_server_of_a_link_stops_when_no_page_is_open_and_on_larch_stop() {
     command.arg("--idle-ms").arg("1500");
     let mut server = serve(command);
     let _page = page(server.port);
-    assert!(exited(&mut server, std::time::Duration::from_secs(4)).is_none(), "it runs while a page is open");
+    assert!(exited(&mut server.child, std::time::Duration::from_secs(4)).is_none(), "it runs while a page is open");
     let stop = github.stop("https://github.com/o/shop/pull/1");
     assert!(stop.status.success(), "{}", String::from_utf8_lossy(&stop.stderr));
     assert!(String::from_utf8_lossy(&stop.stdout).contains("Stopped the larch server"));
-    assert!(exited(&mut server, std::time::Duration::from_secs(10)).is_some(), "larch stop stops it");
+    assert!(exited(&mut server.child, std::time::Duration::from_secs(10)).is_some(), "larch stop stops it");
     assert!(!Path::new(&server_file()).exists(), "the server file goes");
 
     // Nothing runs: `larch stop` says so, and exits 0.
@@ -313,14 +319,23 @@ fn larch_open_starts_a_server_in_the_background_once_and_larch_ls_lists_it() {
     let github = GitHub::new();
     let idle = ["--no-open", "--idle-ms", "60000"];
     let link = "https://github.com/o/shop/pull/1";
-    let url = opened(&github.run(&[&["open", link][..], &idle].concat()));
+    let output = github.run(&[&["open", link][..], &idle].concat());
+    let url = opened(&output);
     assert!(url.starts_with("http://127.0.0.1:"), "{url}");
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(printed.contains(&format!("Stop it with: larch stop '{link}'\n")), "{printed}");
     let port: u16 = url.trim_end_matches('/').rsplit(':').next().and_then(|p| p.parse().ok()).expect("a port");
+    // `open` returns when the server answers, while its first build may still run: the page shows the progress.
+    until("the first build", || json(port, "/api/status").get("building").is_none().then_some(()));
     assert_eq!(prs(&json(port, "/api/timeline")), [1, 2]);
     assert_eq!(listed(&github), [format!("{url}  {link}")]);
 
-    // A second open of the same source shows the same server.
-    assert_eq!(opened(&github.run(&[&["open", "github.com/o/shop/pull/1"][..], &idle].concat())), url);
+    // A second open of the same source shows the same server, and how to stop it.
+    let again = github.run(&[&["open", "github.com/o/shop/pull/1"][..], &idle].concat());
+    assert_eq!(opened(&again), url);
+    assert!(
+        String::from_utf8_lossy(&again.stdout).contains("Stop it with: larch stop 'https://github.com/o/shop/pull/1'")
+    );
     assert_eq!(listed(&github).len(), 1);
 
     // A source that does not start: the error of the server, and no entry.
@@ -337,9 +352,40 @@ fn larch_open_starts_a_server_in_the_background_once_and_larch_ls_lists_it() {
     let canonical = std::fs::canonicalize(&github.work).expect("the folder");
     assert!(all.contains(&format!("{local}  {}", canonical.display())), "{all:?}");
 
-    for source in [link, work] {
-        assert!(github.run(&["stop", source]).status.success());
-    }
+    // A source with no server: it says so, and lists the servers that run, with the command that stops each.
+    let none = github.run(&["stop", "o/shop@spike"]);
+    let printed = String::from_utf8_lossy(&none.stdout);
+    assert!(none.status.success());
+    assert!(printed.contains("No larch server runs for "), "{printed}");
+    assert!(printed.contains(&format!("  {url}  larch stop '{link}'")), "{printed}");
+    assert!(printed.contains(&format!("  {local}  larch stop '{}'", canonical.display())), "{printed}");
+
+    // No source, in a folder that is no working tree (as the terminal of `open` often is): the error, the servers
+    // that run, and exit 1.
+    let nowhere = github.run_in(github.root.path(), &["stop"]);
+    let printed = String::from_utf8_lossy(&nowhere.stdout);
+    assert!(!nowhere.status.success());
+    assert!(String::from_utf8_lossy(&nowhere.stderr).contains("is not in a git working tree"), "{nowhere:?}");
+    assert!(printed.contains(&format!("  {url}  larch stop '{link}'")), "{printed}");
+
+    // A page address with no server stops nothing.
+    let unknown = github.run(&["stop", "http://127.0.0.1:1/"]);
+    assert!(String::from_utf8_lossy(&unknown.stdout).contains("No larch server runs for http://127.0.0.1:1/"));
+    assert_eq!(listed(&github).len(), 2);
+
+    // The address of the page stops its server, and only it (the user has it in the browser); `localhost` with no
+    // slash too.
+    let by_page = github.run(&["stop", &format!("{url}#whole")]);
+    assert!(
+        String::from_utf8_lossy(&by_page.stdout).contains(&format!("Stopped the larch server at {url}")),
+        "{by_page:?}"
+    );
+    let left = listed(&github);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(left[0].starts_with(&local), "{left:?}");
+    let localhost = local.replace("127.0.0.1", "localhost");
+    let by_localhost = github.run(&["stop", localhost.trim_end_matches('/')]);
+    assert!(String::from_utf8_lossy(&by_localhost.stdout).contains("Stopped the larch server"), "{by_localhost:?}");
     assert_eq!(listed(&github), Vec::<String>::new(), "a stopped server leaves the list");
 }
 
@@ -387,4 +433,65 @@ fn opens_at_the_same_time_start_one_server_and_ls_drops_a_killed_one() {
     assert!(!left[0].contains(&link), "{left:?}");
     assert!(!state.join(format!("servers/{pid}.json")).exists(), "the entry of the killed server is removed");
     assert!(github.run(&["stop", &work]).status.success());
+}
+
+/// Starts `serve` with no wait for the first build: the port, and the process.
+fn serve_now(mut command: Command) -> (u16, std::process::Child) {
+    use std::io::BufRead;
+    let mut child = command.stdout(std::process::Stdio::piped()).spawn().expect("larch starts");
+    let mut lines = std::io::BufReader::new(child.stdout.take().expect("stdout is piped")).lines();
+    let port = loop {
+        let line = lines.next().expect("larch prints the address").expect("a line");
+        if let Some(rest) = line.split("http://127.0.0.1:").nth(1) {
+            break rest.split('/').next().and_then(|p| p.parse().ok()).expect("a port");
+        }
+    };
+    std::thread::spawn(move || lines.for_each(drop));
+    (port, child)
+}
+
+#[test]
+fn the_server_answers_during_its_first_build_and_shows_its_steps() {
+    let github = GitHub::new();
+    let mut command = larch(&github.root.path().join("cache"));
+    command
+        .args(["serve", "--repo", github.work.to_str().expect("UTF-8"), "--no-open", "--start-delay-ms", "4000"])
+        .env("PATH", format!("{}:{}", github.bin.display(), std::env::var("PATH").unwrap_or_default()));
+    let (port, mut child) = serve_now(command);
+    // At once: the page, the status with the steps so far, and no timeline yet.
+    let (status, _, page) = common::server::request(port, "GET", "/", "localhost", "");
+    assert_eq!(status, 200);
+    assert!(page.contains("<html"), "{page}");
+    let status = json(port, "/api/status");
+    assert_eq!(status["building"]["steps"][0], "Waiting (a test)", "{status}");
+    assert!(status["source"].as_str().is_some_and(|s| s.ends_with("/work")), "{status}");
+    let (code, _, body) = common::server::request(port, "GET", "/api/timeline", "localhost", "");
+    assert_eq!((code, body.as_str()), (503, r#"{"building":true}"#));
+    // Then the build: its steps, and the timeline.
+    let steps = until("the first build", || {
+        let status = json(port, "/api/status");
+        status.get("building").is_none().then_some(status)
+    });
+    assert!(steps.get("failed").is_none());
+    assert_eq!(common::server::request(port, "GET", "/api/timeline", "localhost", "").0, 200);
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn a_first_build_that_fails_shows_the_error_to_a_waiting_page_then_ends() {
+    let github = GitHub::new();
+    let mut command = larch(&github.root.path().join("cache"));
+    command
+        .args(["serve", "--repo", github.work.to_str().expect("UTF-8"), "--no-open", "--start-delay-ms", "2000"])
+        .args(["--base", "no-such-branch"])
+        .env("PATH", format!("{}:{}", github.bin.display(), std::env::var("PATH").unwrap_or_default()));
+    git(&github.work, &["switch", "-q", "spike"]);
+    let (port, mut child) = serve_now(command);
+    let _page = page(port);
+    let failed =
+        until("the error", || json(port, "/api/status").get("failed").and_then(|f| f.as_str().map(String::from)));
+    assert!(failed.contains("no-such-branch"), "{failed}");
+    let status = exited(&mut child, std::time::Duration::from_secs(10));
+    assert_eq!(status.and_then(|s| s.code()), Some(1), "the process ends with 1");
 }

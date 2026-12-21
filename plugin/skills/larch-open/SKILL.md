@@ -11,10 +11,11 @@ description: Show a pull request, a branch or a working tree as a Larch architec
    - a link to a branch: `https://github.com/OWNER/REPO/tree/BRANCH`, or `OWNER/REPO@BRANCH`
    - a path to a working tree: it starts with `/`, `~/`, `./` or `../`
 2. It shows the page of the server that runs for the source, or starts one in the background, and prints its
-   address. Give the address to the user. A link needs no clone: Larch makes its own.
+   address as the last line. Give the address to the user. A link needs no clone: Larch makes its own.
 3. To compare two spikes, open both: each gets its own page.
 
-`larch ls` lists the servers that run. `larch stop SOURCE` stops one. A server stops by itself 30 minutes after its
+`larch ls` lists the servers that run. `larch stop SOURCE` stops one; SOURCE can also be the address of its
+page. A server stops by itself 30 minutes after its
 last page closed.
 
 If the shell does not find `larch`, stop and tell the user to install it (the "Install" section of the Larch README).

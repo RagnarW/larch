@@ -380,3 +380,32 @@ test('the first plan is fetched in the background, so the first click does not b
   expect(statuses).toEqual([304]);
   expect(errors).toEqual([]);
 });
+
+test('during the first build the page shows its steps, then the map', async ({ page }) => {
+  const errors = watchErrors(page);
+  const s = await serve('clean', 'first-build', { duringBuild: true, args: ['--start-delay-ms', '5000'] });
+  await page.goto(`${s.url}/#whole&open&noanim`);
+  const loading = page.locator('#loading');
+  await expect(loading).toBeVisible();
+  await expect(page.locator('#loading-title')).toHaveText('Building the map');
+  await expect(page.locator('#loading-steps li.active')).toContainText('Waiting (a test)');
+  await expect(page.locator('#loading-source')).not.toBeEmpty();
+  await expect(page.locator('#loading-time')).toHaveText(/^\d+:\d\d$/);
+  await expect(page.locator('#timeline')).toBeHidden();
+  // The build ends: the map comes by itself.
+  await expect(loading).toBeHidden({ timeout: 20_000 });
+  await expect(info(page)).toContainText('Whole branch');
+  expect(errors).toEqual([]);
+});
+
+test('a first build that fails shows its error in place of the map', async ({ page }) => {
+  const errors = watchErrors(page);
+  const s = await serve('clean', 'first-build-fails',
+    { duringBuild: true, args: ['--start-delay-ms', '5000', '--base', 'no-such-branch'] });
+  await page.goto(`${s.url}/#noanim`);
+  await expect(page.locator('#loading-steps li.active')).toContainText('Waiting (a test)');
+  await expect(page.locator('#loading-title')).toHaveText('The map could not be built', { timeout: 20_000 });
+  await expect(page.locator('#loading-error')).toContainText('no-such-branch');
+  await expect(page.locator('#loading-steps li.failed')).toHaveText('Comparing with no-such-branch');
+  expect(errors).toEqual([]);
+});

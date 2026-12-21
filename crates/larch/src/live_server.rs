@@ -27,6 +27,7 @@ use crate::serve::{
     warn_without_ui,
 };
 use crate::server_file::ServerFile;
+use larch_core::progress::Progress;
 use larch_core::{Cache, Error, NoCache};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
@@ -48,6 +49,8 @@ pub struct Settings {
     pub idle: Option<Duration>,
     /// The source as the user named it, for the list of the user's servers (`larch ls`). None: the working tree.
     pub source: Option<String>,
+    /// A wait before the first build, for the tests of the page that waits for it.
+    pub start_delay: Option<Duration>,
 }
 
 /// The work that a request asks of the thread that owns the live state.
@@ -60,8 +63,12 @@ enum Command {
 
 #[derive(Default)]
 struct State {
-    /// Set before the server answers requests: the first build is done then.
+    /// Empty until the first build is done: the server answers before it, and shows its progress.
     timeline: Arc<[u8]>,
+    /// The first build is done.
+    built: bool,
+    /// The first build failed: the error, for the page, before the process ends.
+    failed: Option<String>,
     key: Value,
     sync: Value,
     auto_refresh: bool,
@@ -91,6 +98,11 @@ struct Shared {
     repo: PathBuf,
     quiet_seconds: u64,
     ui: Option<String>,
+    /// The steps of the first build, for the page that waits for it.
+    progress: Arc<Progress>,
+    started: Instant,
+    /// What the server shows, as the user named it.
+    source: String,
 }
 
 impl Shared {
@@ -109,7 +121,20 @@ impl Shared {
             "quietSeconds": self.quiet_seconds,
             "ticks": s.ticks,
             "pid": std::process::id(),
+            "source": self.source,
         });
+        if !s.built {
+            let seen = self.progress.seen();
+            status["building"] = json!({
+                "steps": seen.steps,
+                "done": seen.done,
+                "total": seen.total,
+                "seconds": self.started.elapsed().as_secs(),
+            });
+        }
+        if let Some(failed) = &s.failed {
+            status["failed"] = json!(failed);
+        }
         if let Some(problem) = &s.problem {
             status["problem"] = json!(problem);
         }
@@ -152,6 +177,10 @@ impl Shared {
     fn queue_refresh(&self) {
         let queue = {
             let mut s = self.state();
+            // The first build runs: a refresh after it would build everything a second time.
+            if !s.built {
+                return;
+            }
             let queue = !s.indexing && !s.refresh_queued;
             s.refresh_queued |= queue;
             queue
@@ -208,12 +237,14 @@ fn serve(
     server: tiny_http::Server,
     port: u16,
     repo: PathBuf,
-    options: Options,
+    mut options: Options,
     settings: Settings,
     server_file: ServerFile,
 ) -> Result<(), Error> {
     warn_without_ui();
     let (commands, received) = mpsc::channel();
+    let progress = Arc::new(Progress::default());
+    options.progress = Arc::clone(&progress);
     let shared = Arc::new(Shared {
         // A clone of the cache changes only when the user asks: a change on GitHub marks it stale.
         state: Mutex::new(State { auto_refresh: options.remote.is_none(), ..State::default() }),
@@ -225,11 +256,19 @@ fn serve(
         repo: repo.to_path_buf(),
         quiet_seconds: options.quiet.as_secs(),
         ui: ui_build(),
+        progress,
+        started: Instant::now(),
+        source: settings.source.clone().unwrap_or_else(|| repo.display().to_string()),
     });
-    let (ready, first_build) = mpsc::channel::<Result<(), String>>();
+    // The first build runs while the server answers: the page shows its steps, and loads the data when it is done.
     let owner = Arc::clone(&shared);
-    let tick = settings.tick;
+    let (tick, interval, idle, delay, open) =
+        (settings.tick, settings.interval, settings.idle, settings.start_delay, settings.open);
     std::thread::spawn(move || {
+        if let Some(delay) = delay {
+            owner.progress.begin("Waiting (a test)");
+            std::thread::sleep(delay);
+        }
         let dir_cache = DirCache::from_env();
         let cache: &dyn Cache = match &dir_cache {
             Some(c) => c,
@@ -242,27 +281,34 @@ fn serve(
         });
         match built {
             Ok(mut live) => {
-                let _ = ready.send(Ok(()));
+                owner.state().built = true;
+                owner.announce();
+                let checker = Arc::clone(&owner);
+                std::thread::spawn(move || check_github(&checker, interval));
+                if let Some(idle) = idle {
+                    let watched = Arc::clone(&owner);
+                    std::thread::spawn(move || stop_when_idle(&watched, idle, &server_file));
+                }
                 work(&mut live, &owner, received, tick);
             }
             Err(e) => {
-                let _ = ready.send(Err(e.to_string()));
+                eprintln!("larch: {e}");
+                owner.state().failed = Some(e.to_string());
+                owner.broadcast_status();
+                // A page that waits gets the error before the process ends. A browser that this process opened gets
+                // up to 5 s to connect: a build can fail before it has.
+                let started = Instant::now();
+                while open && owner.streams.load(Ordering::SeqCst) == 0 && started.elapsed() < Duration::from_secs(5) {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                if owner.streams.load(Ordering::SeqCst) > 0 {
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+                server_file.remove();
+                std::process::exit(1);
             }
         }
     });
-    match first_build.recv() {
-        Ok(Ok(())) => {}
-        Ok(Err(e)) => return Err(e.into()),
-        Err(_) => return Err("the first build stopped".into()),
-    }
-    let checker = Arc::clone(&shared);
-    let interval = settings.interval;
-    std::thread::spawn(move || check_github(&checker, interval));
-    if let Some(idle) = settings.idle {
-        let watched = Arc::clone(&shared);
-        std::thread::spawn(move || stop_when_idle(&watched, idle, &server_file));
-    }
-
     let url = format!("http://127.0.0.1:{port}/");
     println!("Serving {url} (auto-refresh every {} s). Stop with Ctrl-C.", settings.interval.as_secs());
     if settings.open {
@@ -467,7 +513,14 @@ fn handle(mut request: tiny_http::Request, shared: &Shared) {
             cache_control: Some("no-cache"),
             ..Reply::text(200, String::new())
         },
-        "/api/timeline" if get => Reply::json(200, Body::Shared(shared.state().timeline.clone())),
+        "/api/timeline" if get => {
+            let s = shared.state();
+            match s.built {
+                true => Reply::json(200, Body::Shared(s.timeline.clone())),
+                // Not built yet: /api/status tells how far the first build is.
+                false => Reply::json(503, Body::Text(r#"{"building":true}"#.into())),
+            }
+        }
         "/api/proposal" if get => plan(&request, shared),
         "/api/status" if get => Reply::json(200, Body::Text(shared.status().to_string())),
         "/api/events" | "/api/timeline" | "/api/status" | "/api/proposal" => Reply::wrong_method("GET, HEAD"),

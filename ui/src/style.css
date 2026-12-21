@@ -321,3 +321,40 @@ body.flow-view #plan { display: none; }
 .alist .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .hlist li { padding: 2px 0; font-size: 12px; overflow-wrap: anywhere; }
 .hlist .date { color: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* The first build of a live server: the page shows its steps until the data is there. */
+body.waiting #timeline, body.waiting main { display: none; }
+body.waiting #top .actions { visibility: hidden; }
+#loading { flex: 1; display: flex; align-items: center; justify-content: center; padding: 24px; background: var(--stage); }
+#loading[hidden] { display: none; }
+.loading-card { width: min(520px, 100%); background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 22px 26px; }
+.loading-card h1 { font-size: 17px; font-weight: 600; margin: 0 0 2px; }
+#loading-source { color: var(--muted); margin: 0 0 16px; overflow-wrap: anywhere; }
+#loading-steps { list-style: none; margin: 0 0 14px; padding: 0; }
+#loading-steps li { display: flex; gap: 10px; align-items: baseline; padding: 3px 0; overflow-wrap: anywhere; }
+#loading-steps li::before { content: ""; flex: none; width: 14px; text-align: center; }
+#loading-steps li.done { color: var(--muted); }
+#loading-steps li.done::before { content: "✓"; color: var(--added); font-weight: 600; }
+#loading-steps li.active::before { width: 10px; height: 10px; margin: 0 2px; border: 2px solid var(--line);
+  border-top-color: var(--accent); border-radius: 50%; animation: spin 0.9s linear infinite; align-self: center; }
+#loading-steps li.failed::before { content: "✕"; color: var(--removed); font-weight: 600; }
+#loading-steps li.active .dots::after { content: "…"; display: inline-block; width: 1.2em; text-align: left;
+  animation: dots 1.4s steps(4, end) infinite; overflow: hidden; vertical-align: bottom; }
+#loading-steps .count { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+#loading-bar { height: 4px; border-radius: 2px; background: var(--grid); overflow: hidden; position: relative; }
+#loading-bar span { position: absolute; inset: 0 auto 0 0; background: var(--accent); border-radius: 2px; transition: width 0.3s; }
+#loading-bar.indeterminate span { width: 30%; animation: slide 1.4s ease-in-out infinite; }
+#loading-time { color: var(--faint); font-size: 12px; margin: 8px 0 0; font-variant-numeric: tabular-nums; }
+#loading-error { white-space: pre-wrap; font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--removed);
+  background: var(--code); border-radius: 6px; padding: 10px 12px; margin: 14px 0 0; overflow-wrap: anywhere; }
+#loading-error[hidden] { display: none; }
+.loading-card.failed #loading-bar { display: none; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes dots { from { width: 0; } to { width: 1.2em; } }
+@keyframes slide { from { left: -30%; } to { left: 100%; } }
+@media (prefers-reduced-motion: reduce) {
+  #loading-steps li.active::before, #loading-steps li.active .dots::after, #loading-bar.indeterminate span { animation: none; }
+  #loading-steps li.active .dots::after { width: auto; }
+  #loading-bar.indeterminate span { left: 0; width: 100%; opacity: 0.35; }
+}
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

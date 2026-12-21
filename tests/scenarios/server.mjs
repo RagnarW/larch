@@ -17,7 +17,8 @@ export function freePort() {
  * Starts serve. options: cwd (default repo; with noRepo, serve takes the current directory), port, quietMs (500),
  * tickMs (100), interval (the GitHub poll in seconds, 3600), cache (required: a folder of the test, see cacheEnv),
  * env (more variables), args (more args).
- * Resolves when /api/status answers.
+ * Resolves when the first build is done (/api/status answers with no `building`); with options.duringBuild, as soon
+ * as /api/status answers.
  */
 export async function startServer(repo, options = {}) {
   const port = options.port ?? await freePort();
@@ -123,7 +124,10 @@ export async function startServer(repo, options = {}) {
   };
   const exited = new Promise(resolve => proc.once('exit', code => resolve(code)));
   await Promise.race([
-    server.until(async () => (await fetch(url + '/api/status')).ok, 'the server to answer', 90_000),
+    server.until(async () => {
+      const r = await fetch(url + '/api/status');
+      return r.ok && (options.duringBuild || !(await r.json()).building);
+    }, 'the first build', 90_000),
     exited.then(code => { throw new Error(`serve exited with ${code}\n${log}`); }),
   ]);
   return server;

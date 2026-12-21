@@ -21,6 +21,17 @@
     <span>The stack on GitHub has changed.</span>
     <button id="banner-refresh" type="button">Load the new version</button>
   </div>
+  <section id="loading" aria-labelledby="loading-title" hidden>
+    <div class="loading-card" aria-busy="true">
+      <h1 id="loading-title">Building the map</h1>
+      <p id="loading-source"></p>
+      <ol id="loading-steps"></ol>
+      <div id="loading-bar" aria-hidden="true"><span></span></div>
+      <p id="loading-time" aria-hidden="true"></p>
+      <pre id="loading-error" role="alert" hidden></pre>
+      <p id="loading-announce" class="sr-only" aria-live="polite"></p>
+    </div>
+  </section>
   <section id="timeline" aria-label="Timeline">
     <nav id="prs" aria-label="PRs and commits"></nav>
     <div class="infobar">

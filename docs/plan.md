@@ -31,6 +31,7 @@ Larch shows the changes of a branch or a stack of pull requests as an architectu
    - 6b. `larch serve <uri>`: a strict parse of the link, and a clone cache of Larch's own, with a sparse working tree
      for each source; the cache limits, the idle stop and `larch stop`. Done.
    - 6c. `larch open` and `larch ls`, and a skill for agents. Done.
+   - 6d. The page during the first build: its steps, its progress and its error. Done.
    Later: `larch compare A B`. An app with tabs in one process is not planned (see the end of step 6).
 
 Each step ends when its tests pass. The tests come before the code.
@@ -509,8 +510,8 @@ opens its page and exits 0. A file whose process is gone, or whose port does not
 server removes the file when it stops (also on Ctrl-C and SIGTERM). A linked working tree has its own git folder, so
 it has its own server.
 
-- A second `serve` during the first build prints the address too. The page of that address loads when the first build
-  is done: the server answers no request before then.
+- A second `serve` during the first build shows the first one too (it waits for its lock, step 6c). The server
+  answers during its first build, and the page shows its steps (step 6d).
 - When the first build fails, `serve` prints the error, removes the file and exits 1.
 
 ### Tests
@@ -982,6 +983,17 @@ background.
   the user's, with no rights for others (in a shared place another user could make it first, and put entries in it).
   The tests set `LARCH_STATE` to a folder of their own (`larch()` in the Rust tests, `cacheEnv` in the contract
   tests).
+- `open` prints how to stop the server, `Stop it with: larch stop 'SOURCE'` (in single quotes for a shell, with a `'`
+  in a path escaped), on the line before the address: the address stays the last line, for an agent. A user found that
+  the terminal of `open` does not own the server (it runs in a session of its own), so `larch stop` with no source
+  there looked for a server of the folder, and said that none runs.
+- `larch stop` also takes the address of a page (`http://127.0.0.1:PORT/…` or `localhost`), found in the list of the
+  user's servers. When no server runs for its source, it says so and lists the servers that run, each with the command
+  that stops it. When its source is no source (no argument in a folder that is no working tree, as the terminal of
+  `open` often is), it prints the error, the list, and exits 1. A source with a control character (a folder name can
+  hold one) is never printed in a command: its escaped form would name another folder, so the command names the
+  address of the page; other text with one is printed escaped. It does not stop "the one server that runs" when no source is given: that guess can stop the wrong
+  one.
 - `larch ls`: one line for each server that runs (its process lives and its port answers), the address and the source
   as the user named it, with control characters escaped (a folder name can hold them); the entries of the servers that
   stopped are removed.
@@ -994,13 +1006,63 @@ background.
 - Tests (`tests/remote.rs`): `open` of a link starts a server in the background and prints its address, whose timeline
   is the stack; `ls` lists it with the link; a second `open` of the same source (another form of the link) shows the
   same server; a source that does not start gives the error of the server ("GitHub has no branch nope") and no entry;
-  `open` of a folder starts a server of its own, listed with its path; after `stop` of both, `ls` is empty. Two opens
+  `open` prints the stop command of the source; `open` of a folder starts a server of its own, listed with its path;
+  `stop` of a source with no server lists both, with their commands; `stop` with the address of the page (and
+  `#whole`) stops the server of the link and leaves the other, `stop` with `localhost` and no slash stops the other;
+  then `ls` is empty. `stop` with no source in a folder that is no working tree prints the error and the list, and
+  exits 1; `stop` of an address with no server stops nothing; a second `open` prints the stop command too. Unit tests
+  check the quoting in a real shell (`'`, `$(…)`, `;`), and that a source with a control character gives the address. Two opens
   of a folder and two of a link, all at the same time, give one server each, and each open prints its address; the
   folders of the state are 0700 and its files 0600; after `kill -9` of the server of the link, `ls` drops its entry
   and keeps the other. (The race of two servers is too short to show reliably here: the test passes without the lock
   too. A test that holds the lock itself would catch it.) The contract test of the plugin checks the skill: its front
   matter, that it names `open`, `ls` and `stop`, that the tool knows each command it names (`larch --help`), the
   single quotes, and the rule about links from others.
+
+### 6d. The page during the first build (done)
+
+The first build of a large tree takes 10 s (21,000 files, warm cache), and longer for a link: the blobs come from
+GitHub. The server answered no request before it was done, so the browser showed only its own spinner.
+
+- The server listens and answers at once; the first build runs in the thread that owns the live state. `/api/timeline`
+  gives 503 `{"building":true}` until it is done. `/api/status` gives `source` (as the user named it) and, until then,
+  `building`: the steps so far, the count of the step now (`done`, `total`), and the seconds since the start. The
+  `updated` event says that the data is there. A command of a request (a plan, a snapshot) waits for the build.
+- The steps come from a `Progress` (`larch-core`) that `Live` and the analyser share, started again at each build (so
+  the list does not grow): "Finding the stack of pull request #N on GitHub" or "Looking for a pull request of BRANCH on
+  GitHub"; "Comparing with BASE" or "Finding the base branch" for a branch with no pull request; "Fetching the commits
+  of the stack" and "Reading the history" for a stack; then, for a large parse, "Reading 21,000 Java files" (for a link
+  this fetches them), "Parsing 21,000 Java files" (counted file by file), and "Resolving the types and comparing the
+  commits"; at the end "Building the timeline". A parse of fewer than 100 files (a commit) is no step of its own.
+- A refresh asked during the first build is dropped: it would build everything a second time.
+- A first build that fails: the error in `failed` of the status, sent to the pages. When the server opened the browser
+  itself, it waits up to 5 s for the page to connect (a build can fail before it has); when a page is open, it waits
+  2 s more, so the page gets the error. Then it removes its server file and exits 1, as before.
+- The page: while `/api/timeline` is 503, a card in place of the map: "Building the map", the source, the steps (done
+  with a check mark, the one now with a spinner and moving dots, and its count), a bar (its fraction when the step
+  counts, else a bar that moves), and the time since the start. It looks twice a second (`/api/status`), and loads the
+  data when the build is done (or on `updated`). A build that fails: "The map could not be built", the step that failed
+  marked, and the error. A server that goes: "The server stopped". With `prefers-reduced-motion`, nothing moves. The
+  controls of the header are hidden until the data is there. Text from the server goes in with `textContent`.
+  - A step keeps its element from look to look, so its spinner and dots run on (new elements twice a second would
+    start them again).
+  - A screen reader hears a step when it starts (one hidden live line), not each count: the clock, the bar and the
+    counts are hidden from it; the card is `aria-busy` until the end, and the error is an alert.
+  - A new wait (after a restart of the server) starts with a new card. A look that started before the data came does
+    nothing (a counter of the waits), so the data loads once. The key script of the tests runs after the first data.
+- `larch open` returns when the server answers, so the browser shows the steps.
+- The test helpers wait for the first build (`serve` in the Rust tests, `startServer` in the contract tests;
+  `duringBuild` does not). `--start-delay-ms` (hidden) waits before the first build, for the tests.
+- Tests: `Progress` (a new step starts its count again, `restart`, the commas of a count); the steps of a build of
+  `Live` (a branch compared with its base), the same after a second build; the analyser reports a parse of 1,200
+  files in three steps, and nothing for 99; `ui/test/progress.test.ts` (done and active steps, the count,
+  the bar with and with no count, a count above the total, the clock); `tests/remote.rs`: during the first build `/`
+  answers, `/api/status` names the step and the source, `/api/timeline` is 503, then 200; a first build that fails
+  sends its error to a page that waits, and the process ends with 1. Playwright: the page shows the steps, then the map
+  by itself; a first build that fails shows its error and marks the step that failed ("Comparing with
+  no-such-branch"). Screenshots of both states were checked by eye.
+- Not done: the clone of a link runs before the server listens (its working tree, which holds `server.json`, does not
+  exist before it), so `larch open` shows the fetch in the terminal, and the page comes after it.
 
 ### Later
 

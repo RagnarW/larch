@@ -38,7 +38,9 @@ Status: early. These commands work:
   to load the new version. It needs git 2.44 or later.
 - `larch open SOURCE` shows a path or a link in the browser: the page of its running server, or a new server in the
   background, which stops 30 minutes after its last page closed. `larch ls` lists the servers that run, and `larch stop
-  SOURCE` stops one. The `larch-open` skill of the plugin lets an agent open a pull request for you.
+  SOURCE` stops one (SOURCE can also be the address of its page; `open` prints the exact command, and `stop` lists
+  the servers that run when it finds none for its source). The `larch-open` skill of the plugin lets an agent open a
+  pull request for you.
 - `larch serve --timeline FILE` serves a stored timeline instead: the map of one pull request, one commit, or the
   whole stack.
 - `larch proposal save|agree|restore|note|realized|check|guide --name NAME` keeps a planned architecture change as
