@@ -1,6 +1,6 @@
 //! Read-only access to a git repository through the `git` command.
 
-use larch_core::{BlobSource, Error, SourceFile};
+use larch_core::{BlobSource, Error, MAX_BLOB, SourceFile};
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -636,10 +636,16 @@ impl BlobSource for Git {
             // "<id> blob <size>", or "<id> missing"
             let fields: Vec<&str> = header.split_whitespace().collect();
             let [id, "blob", size] = fields[..] else { continue };
-            let mut content = vec![0; size.parse()?];
+            // At most MAX_BLOB + 1 bytes of a blob: no analyser parses a larger one. The rest, and the newline after
+            // the content, are read and dropped.
+            let size: u64 = size.parse()?;
+            let kept = size.min(MAX_BLOB as u64 + 1);
+            let mut content = vec![0; kept as usize];
             stdout.read_exact(&mut content)?;
-            let mut newline = [0; 1];
-            stdout.read_exact(&mut newline)?;
+            let rest = size - kept + 1;
+            if std::io::copy(&mut (&mut stdout).take(rest), &mut std::io::sink())? != rest {
+                return Err("git cat-file --batch ended within a blob".into());
+            }
             blobs.insert(id.to_string(), content);
         }
         writer.join().expect("the writer thread does not panic")?;
@@ -669,6 +675,21 @@ mod tests {
         let before = started();
         let value = f();
         (value, started() - before)
+    }
+
+    /// A blob above [`MAX_BLOB`] comes cut after `MAX_BLOB + 1` bytes, and the blob after it in the same batch whole.
+    #[test]
+    fn a_blob_larger_than_the_limit_is_cut_and_the_next_one_read_whole() {
+        let (_root, repo) = repo();
+        let big = repo.join("m/src/main/java/p/Big.java");
+        std::fs::write(&big, vec![b'x'; MAX_BLOB + 1000]).expect("a large file");
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", "Big"]);
+        let blob = |path: &str| git(&repo, &["rev-parse", &format!("HEAD:{path}")]);
+        let (big, small) = (blob("m/src/main/java/p/Big.java"), blob("m/src/main/java/p/A.java"));
+        let blobs = Git::new(&repo).read_blobs(&[&big, &small]).expect("the blobs");
+        assert_eq!(blobs[&big].len(), MAX_BLOB + 1);
+        assert!(String::from_utf8_lossy(&blobs[&small]).contains("class A"), "{:?}", blobs[&small]);
     }
 
     #[test]

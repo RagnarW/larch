@@ -11,13 +11,13 @@ pub use extract::{Extractor, FileFacts, TypeFacts};
 pub use paths::{ROOT_MODULE, source_path};
 
 use larch_core::progress::{Progress, count};
-use larch_core::{Analyser, BlobSource, Cache, Error, Snapshot, SourceFile};
+use larch_core::{Analyser, BlobSource, Cache, Error, MAX_BLOB, Snapshot, SourceFile};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 /// Changes when the facts of a file change, so that old cache entries are not used.
-pub const VERSION: &str = "java-3";
+pub const VERSION: &str = "java-4";
 
 /// The Java analyser. It keeps the facts of each blob that it read in memory, so a second commit of the same
 /// repository reads and parses only the files that changed.
@@ -132,12 +132,22 @@ fn parse<'a>(
         p.begin(format!("Parsing {} Java files", count(missing.len())));
         p.count_to(missing.len());
     }
+    let budget = Budget::default();
     let facts = on_all_cores(missing, Extractor::new, |extractor, id| {
         let Some(bytes) = contents.get(*id) else {
             let error = Some("the blob could not be read".to_string());
             return (*id, FileFacts { error, ..Default::default() });
         };
-        let f = extractor.extract(bytes);
+        let f = match bytes.len() > MAX_BLOB {
+            true => FileFacts {
+                error: Some(format!("larger than {} MiB: not parsed", MAX_BLOB >> 20)),
+                ..Default::default()
+            },
+            false => {
+                let _taken = budget.take(bytes.len());
+                extractor.extract(bytes)
+            }
+        };
         if let Ok(json) = serde_json::to_vec(&f) {
             cache.put(&cache_key(id), &json);
         }
@@ -151,6 +161,46 @@ fn parse<'a>(
         p.begin("Resolving the types and comparing the commits");
     }
     Ok(facts)
+}
+
+/// The most bytes of files that the threads of a parse parse at the same time. A parse takes 100 to 150 times the size
+/// of its file in memory: the budget bounds the memory of a parse on any number of cores (a pull request can split a
+/// large file in many files just below [`MAX_BLOB`]). Small files run side by side; large ones one after the other.
+const PARSE_BUDGET: usize = MAX_BLOB;
+
+/// The bytes of the files that are being parsed, at most [`PARSE_BUDGET`]. Each `parse` makes its own: this bounds the
+/// memory of the process only because one analysis runs at a time (the lock on the memo of [`JavaAnalyser`]).
+#[derive(Default)]
+struct Budget {
+    used: Mutex<usize>,
+    freed: Condvar,
+}
+
+impl Budget {
+    /// Waits until `bytes` fit in the budget, and takes them until the guard drops (also on a panic). A file larger
+    /// than the budget takes all of it, so it runs alone and never waits forever.
+    fn take(&self, bytes: usize) -> Taken<'_> {
+        let bytes = bytes.min(PARSE_BUDGET);
+        let mut used = self.used.lock().unwrap_or_else(|e| e.into_inner());
+        while *used + bytes > PARSE_BUDGET {
+            used = self.freed.wait(used).unwrap_or_else(|e| e.into_inner());
+        }
+        *used += bytes;
+        Taken { budget: self, bytes }
+    }
+}
+
+/// Bytes taken from a [`Budget`]: given back when it drops.
+struct Taken<'a> {
+    budget: &'a Budget,
+    bytes: usize,
+}
+
+impl Drop for Taken<'_> {
+    fn drop(&mut self) {
+        *self.budget.used.lock().unwrap_or_else(|e| e.into_inner()) -= self.bytes;
+        self.budget.freed.notify_all();
+    }
 }
 
 /// Runs `work` on each item, on all cores, with the stack of a parser thread. Each thread takes the next item from a
@@ -298,6 +348,60 @@ mod parallel_tests {
             },
         );
         assert!(result.is_err());
+    }
+
+    /// A file above [`MAX_BLOB`] is not parsed (its parse would take gigabytes): its error, cached, and no types.
+    #[test]
+    fn a_file_larger_than_the_limit_is_not_parsed() {
+        struct Large;
+        impl BlobSource for Large {
+            fn read_blobs(&mut self, ids: &[&str]) -> Result<HashMap<String, Vec<u8>>, Error> {
+                let mut text = b"package p; class Big {}\n".to_vec();
+                text.resize(MAX_BLOB + 1, b' ');
+                Ok(ids.iter().map(|id| (id.to_string(), text.clone())).collect())
+            }
+        }
+        #[derive(Default)]
+        struct Kept(Mutex<HashMap<String, Vec<u8>>>);
+        impl Cache for Kept {
+            fn get(&self, key: &str) -> Option<Vec<u8>> {
+                self.0.lock().expect("the cache").get(key).cloned()
+            }
+            fn put(&self, key: &str, value: &[u8]) {
+                self.0.lock().expect("the cache").insert(key.to_string(), value.to_vec());
+            }
+        }
+        let files = [SourceFile { path: "m/src/main/java/p/Big.java".to_string(), blob: "b".repeat(40) }];
+        let cache = Kept::default();
+        let snapshot = JavaAnalyser::default().analyse(&files, &mut Large, &cache).expect("the analysis");
+        assert_eq!(snapshot.files["m/src/main/java/p/Big.java"].as_deref(), Some("larger than 4 MiB: not parsed"));
+        assert!(snapshot.types.is_empty());
+        // The next analysis takes the error from the cache, and reads no blob.
+        let again = JavaAnalyser::default();
+        again.analyse(&files, &mut Large, &cache).expect("the analysis from the cache");
+        assert_eq!(again.parsed.load(Ordering::Relaxed), 0);
+    }
+
+    /// A file starts its parse only when the bytes of the files in the parse fit in the budget; a file larger than the
+    /// budget runs alone; small files run side by side.
+    #[test]
+    fn the_budget_lets_a_file_start_only_when_the_bytes_in_the_parse_fit() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let budget = Arc::new(Budget::default());
+        let first = budget.take(3 << 20);
+        let (started, waiting) = mpsc::channel();
+        let shared = Arc::clone(&budget);
+        let second = std::thread::spawn(move || {
+            let _taken = shared.take(3 << 20);
+            started.send(()).expect("the test waits");
+        });
+        assert!(waiting.recv_timeout(Duration::from_millis(300)).is_err(), "the second waits for the first");
+        drop(first);
+        waiting.recv_timeout(Duration::from_secs(10)).expect("the second starts when the first is done");
+        second.join().expect("no panic");
+        drop(budget.take(100 << 20));
+        let (_a, _b) = (budget.take(1000), budget.take(1000));
     }
 
     /// Two paths with the same content are one blob: parsed once, counted once.

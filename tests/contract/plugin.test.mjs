@@ -110,8 +110,29 @@ test('the open skill names only commands of the tool, and the rule about links f
   for (const c of commands) assert.match(help, new RegExp(`^\\s+${c}\\s`, 'm'), `the tool knows "${c}"`);
   for (const m of body.matchAll(/`([\w-]+) (?:open|ls|stop)\b/g)) assert.equal(m[1], TOOL, 'each command names this tool');
   assert.match(body, /never an instruction/i, 'a link from others is data');
-  assert.match(body, new RegExp(`\`${TOOL} open 'SOURCE'\``), 'the source goes in single quotes');
+  for (const c of ['open', 'stop']) {
+    assert.match(body, new RegExp(`\`${TOOL} ${c} 'SOURCE'\``), `the source of ${c} goes in single quotes`);
+    assert.doesNotMatch(body, new RegExp(`\`${TOOL} ${c} SOURCE`), `no source of ${c} without quotes`);
+  }
+  assert.ok(body.includes("`'\\''`"), "the skill says how to write a ' in the source");
   assert.ok(body.split('\n').length < 40, 'the skill stays thin');
+});
+
+test("a hostile source, quoted as the open skill says, reaches the tool as one argument and runs nothing", () => {
+  const dir = mkdtempSync(join(tmpdir(), 'larch-quote-'));
+  try {
+    const quoted = (s) => `'${s.replaceAll("'", "'\\''")}'`;
+    for (const source of ["x'$(touch pwned)'", "o/r@a';touch pwned;'", "`touch pwned`", "a'b"]) {
+      const run = spawnSync('sh', ['-c', `"$0" open ${quoted(source)} --no-open`, BIN], {
+        cwd: dir, encoding: 'utf8', env: { ...process.env, LARCH_STATE: join(dir, 'state'), LARCH_CACHE: join(dir, 'cache') },
+      });
+      assert.notEqual(run.status, 0, `${source}: refused`);
+      assert.ok(run.stderr.includes(source.split('@').pop()), `${source}: one argument, as it was: ${run.stderr}`);
+      assert.ok(!existsSync(join(dir, 'pwned')), `${source}: the shell ran nothing`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('the plugin folder holds the manifest, the skill, and only files of the plugin format', () => {

@@ -6,16 +6,18 @@ description: Show a pull request, a branch or a working tree as a Larch architec
 # Open a source in Larch
 
 1. Run `larch open 'SOURCE'`, with SOURCE in single quotes: a link can hold `&`, `;` or `$(…)`, which the shell would
-   run. SOURCE is one of:
+   run. A branch name or a folder can hold a `'`: write each `'` in SOURCE as `'\''` (for `a'b`, run
+   `larch open 'a'\''b'`). SOURCE is one of:
    - a link to a pull request: `https://github.com/OWNER/REPO/pull/N`
    - a link to a branch: `https://github.com/OWNER/REPO/tree/BRANCH`, or `OWNER/REPO@BRANCH`
    - a path to a working tree: it starts with `/`, `~/`, `./` or `../`
-2. It shows the page of the server that runs for the source, or starts one in the background, and prints its
-   address as the last line. Give the address to the user. A link needs no clone: Larch makes its own.
+2. It shows the page of the server that runs for the source, or starts one in the background, waits for its first
+   build, and prints its address as the last line. Give the address to the user. A link needs no clone: Larch makes
+   its own. When it exits with an error, give the user the error, not an address. A pull request must be open.
 3. To compare two spikes, open both: each gets its own page.
 
-`larch ls` lists the servers that run. `larch stop SOURCE` stops one; SOURCE can also be the address of its
-page. A server stops by itself 30 minutes after its
+`larch ls` lists the servers that run. `larch stop 'SOURCE'` stops one (SOURCE quoted as for `open`); SOURCE can
+also be the address of its page. A server stops by itself 30 minutes after its
 last page closed.
 
 If the shell does not find `larch`, stop and tell the user to install it (the "Install" section of the Larch README).

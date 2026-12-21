@@ -69,9 +69,14 @@ pub struct Snapshot {
     pub files: BTreeMap<String, Option<String>>,
 }
 
+/// The largest source file that an analyser parses, in bytes. A parse takes about 100 to 150 times the size of the file
+/// in memory, on each core: a generated or hostile file of 100 MB would take gigabytes.
+pub const MAX_BLOB: usize = 4 << 20;
+
 /// Reads the content of files by blob ID.
 pub trait BlobSource {
-    /// The content of each blob in `ids`.
+    /// The content of each blob in `ids`. A blob larger than [`MAX_BLOB`] can come cut after `MAX_BLOB + 1` bytes: no
+    /// analyser parses it, so its whole content need not be in memory.
     fn read_blobs(&mut self, ids: &[&str]) -> Result<HashMap<String, Vec<u8>>, Error>;
 }
 
