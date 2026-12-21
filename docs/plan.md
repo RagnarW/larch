@@ -26,7 +26,8 @@ Larch shows the changes of a branch or a stack of pull requests as an architectu
      of a 1.5 s update.
    - 5c. Delta events to the UI, only if the UI time or a large stack needs them.
    - 5d. **A faster start**: the parse on all cores with a shared counter, the facts cache read on all cores and
-     written by one thread, two calls to GitHub at the same time. Done; measured roughly, on a busy machine.
+     written by one thread, two calls to GitHub at the same time, the snapshots of the positions made ahead on all
+     cores. Done; measured roughly, on a busy machine. The rest is not worth its code (see the step).
 6. **Open by link**: see a pull request or a branch from its link, with no clone of your own; an agent opens it for
    the user. One server for each source, in browser tabs. Draft, not started.
    - 6a. Small fixes: safe git options, links with `https:` only, page titles. Done.
@@ -807,14 +808,34 @@ before and after each change.
   - Old and new binaries in turns, three runs each, on the same copy of the cache (the pull request had 23 positions):
     17.9, 16.6, 17.8 s against 10.7, 11.2, 10.9 s; CPU about 9.0 s against 9.8 s; 20 of 23 snapshots made ahead
     (the others are bases that are no position and not in the guess). The cost: the peak resident size, about 700 MB
-    against 1,160 MB (all positions are made at once, and about ten resolves run at the same time). An earlier run
-    with the guess alone (the base only, then the chain) was within the noise.
+    against 1,160 MB (all positions are made at once, and about ten resolves run at the same time). The user accepted
+    this cost.
+  - The guess alone, measured later on the same day (26 positions by then; load average 25 to 83): the same binary
+    with the guess off, in turns, five pairs. With the guess off first: 21.5 and 22.8 s against 17.6 and 19.5 s with
+    it, so about 3 to 4 s, about the time that GitHub takes to answer. In the three pairs with the guess first the
+    gap was 8 to 10 s, but the load rose during each pair, so those pairs favour the guess. CPU (about 12 s) and the
+    peak resident size (about 1.3 GB) were the same. The guess stays.
   - A review found that a branch with no pull request in the clone cache showed no commit of the branch (a link has
     no local part of its own, step 6b): the sync of such a source now has `tail`, and its commits are the part after
     the base, as for a branch of the user's. The page shows no "Keep snapshot" for a source of the cache, the same badge
     for a link of either kind, and "From GitHub" above the note of a link (not "Local checkout").
+- Where the warm start of #42839 goes now (15.4 s in a sample on the busy machine, 23 of 26 snapshots made ahead):
+  GitHub about 3 s, the fetch of the heads of the stack 1.5 s, the wait for the snapshots made ahead 2.3 s, the
+  selections and ranking 0.8 s, `git diff -M` for each step 0.7 s, the 3 snapshots that were not made ahead 0.6 s,
+  and `git log` and `rev-list` for each position 0.8 s.
+- Not done, as the gain is not worth the code:
+  - One `git log -M` for the renames of all steps. A step compares with the position before it, which is not always
+    the parent (a jump to the next pull request, or to a newer base), so each such step would need the call of today
+    as well: two ways to get one answer, for at most 0.7 s.
+  - One `git log --no-walk` for the messages and parents of all positions (0.8 s). It would have to write into the
+    cache of git answers under the keys of `message` and `parents`, and a hostile message could break the split of
+    its output.
+  - The 3 snapshots that are not made ahead are the merge bases that the timeline finds (the start of the whole diff
+    and of each pull request). To make them ahead, `live.rs` would need its own copy of these rules, and a copy that
+    drifts makes the gain stop with no sign.
 - Not done: the fetch of the blobs and the parse after each other; a cold start of a link waits for the whole fetch
-  before the parse begins. The serial part of the timeline (above) is the next measure.
+  before the parse begins. What is left of a warm start is mostly GitHub and the resolve of each position; a resolve
+  in place (only the types that changed) is a much larger step.
 
 ## Step 6: open by link (draft)
 
